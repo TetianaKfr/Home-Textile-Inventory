@@ -454,14 +454,13 @@ async function itemFormView(id) {
     api("/api/locations/tree"),
     id ? api("/api/items/" + id) : Promise.resolve(null),
   ]);
-  const locations = flattenLocations(tree);
   const selected = existing ? existing.category.id : "";
   const selectedCategory = categories.find((category) => String(category.id) === String(selected));
   const groups = categoryGroups(categories);
   const selectedGroup = selectedCategory ? groupName(selectedCategory) : (groups[0] || "");
   const inGroup = categoriesInGroup(categories, selectedGroup);
   const selectedSub = selectedCategory ? selectedCategory.id : (inGroup[0] ? inGroup[0].id : "");
-  window.__formCache = { categories, locations, existing, tree };
+  window.__formCache = { categories, existing, tree };
   return `<div class="top"><h1>${existing ? "Edit item" : "Add item"}</h1></div>
     <form id="item-form" class="panel filters">
       ${canEdit() && !existing ? `<div class="photo-edit">
@@ -506,11 +505,12 @@ async function itemFormView(id) {
     <datalist id="seasons">${state.meta.seasons.map((v) => `<option value="${esc(v)}">`).join("")}</datalist>`;
 }
 
-function locationOptions(selectedId) {
-  const locations = (window.__formCache && window.__formCache.locations) || [];
-  const selected = selectedId == null ? "" : String(selectedId);
-  return `<option value="">No location yet</option>${locations.map((loc) => `<option value="${loc.id}" ${String(loc.id) === selected ? "selected" : ""}>${esc(loc.label)}</option>`).join("")}`;
-}
+const PLACE_LABELS = {
+  cupboard: "Cupboard",
+  box: "Box",
+  shelf: "Shelf",
+  drawer: "Drawer",
+};
 
 function locationAdder() {
   if (!canEdit()) return "";
@@ -526,28 +526,188 @@ function locationAdder() {
     </div>`;
 }
 
+function locationPicker(name, selectedId) {
+  const value = selectedId == null ? "" : String(selectedId);
+  return `<div class="location-picker" data-location-picker>
+    <input type="hidden" name="${esc(name)}" value="${esc(value)}">
+    <div class="location-steps" data-steps></div>
+    <p class="small muted" data-location-path></p>
+  </div>`;
+}
+
 function locationFields(existing) {
   const units = existing && existing.units ? existing.units : [];
   const fields = !existing || units.length === 0
-    ? field("Location", `<select name="location_id">${locationOptions("")}</select>`)
+    ? locationPicker("location_id", "")
     : units.length === 1
-      ? field("Location", `<select name="unit_location_${units[0].id}">${locationOptions(units[0].location_id)}</select>`)
-      : units.map((unit, index) => field(`Unit ${index + 1} location`, `<select name="unit_location_${unit.id}">${locationOptions(unit.location_id)}</select>`)).join("");
-  return `<div class="location-field">${fields}${locationAdder()}</div>`;
+      ? locationPicker(`unit_location_${units[0].id}`, units[0].location_id)
+      : units.map((unit, index) => `<div class="unit-location"><p class="small">Unit ${index + 1}</p>${locationPicker(`unit_location_${unit.id}`, unit.location_id)}</div>`).join("");
+  return `<div class="location-field"><p class="small">Location</p>${fields}${locationAdder()}</div>`;
 }
 
-function flattenLocations(tree) {
-  const options = [];
-  for (const home of tree.homes || []) {
-    for (const room of home.rooms || []) walk(room.locations || [], `${home.name} / ${room.name}`);
-  }
-  function walk(nodes, prefix) {
-    for (const node of nodes) {
-      options.push({ id: node.id, label: `${prefix} / ${node.name}` });
-      walk(node.children || [], `${prefix} / ${node.name}`);
+function placeWord(node) {
+  const type = String((node && node.location_type) || "").toLowerCase();
+  return PLACE_LABELS[type] ? PLACE_LABELS[type].toLowerCase() : "place";
+}
+
+function placeLevelLabel(nodes) {
+  const types = [...new Set((nodes || []).map((node) => String(node.location_type || "").toLowerCase()).filter(Boolean))];
+  if (types.length === 1 && PLACE_LABELS[types[0]]) return PLACE_LABELS[types[0]];
+  return "Inside";
+}
+
+function placeOptionLabel(node, siblings) {
+  const types = new Set((siblings || []).map((item) => String(item.location_type || "").toLowerCase()));
+  if (types.size <= 1) return node.name;
+  const type = PLACE_LABELS[String(node.location_type || "").toLowerCase()] || node.location_type || "place";
+  return `${node.name} · ${String(type).toLowerCase()}`;
+}
+
+function findLocationPath(tree, locationId) {
+  if (locationId == null || locationId === "") return null;
+  for (const home of (tree && tree.homes) || []) {
+    for (const room of home.rooms || []) {
+      const chain = [];
+      const walk = (nodes) => {
+        for (const node of nodes || []) {
+          if (String(node.id) === String(locationId)) {
+            chain.push(node);
+            return true;
+          }
+          chain.push(node);
+          if (walk(node.children || [])) return true;
+          chain.pop();
+        }
+        return false;
+      };
+      if (walk(room.locations || [])) return { home, room, chain };
     }
   }
-  return options;
+  return null;
+}
+
+function stepSelect(level, depth, options, selected, emptyLabel) {
+  const current = selected == null ? "" : String(selected);
+  const empty = `<option value=""${current ? "" : " selected"}>${esc(emptyLabel)}</option>`;
+  const choices = options.map((option) => `<option value="${option.id}"${String(option.id) === current ? " selected" : ""}>${esc(option.label)}</option>`).join("");
+  const depthAttr = depth == null ? "" : ` data-depth="${depth}"`;
+  return `<select data-level="${level}"${depthAttr}>${empty}${choices}</select>`;
+}
+
+function locationPickerPath(home, room, chain) {
+  if (!home) return "No location yet";
+  const names = [home.name];
+  if (!room) return names.join(" / ");
+  names.push(room.name);
+  let nodes = room.locations || [];
+  for (const id of chain) {
+    const node = nodes.find((item) => String(item.id) === String(id));
+    if (!node) break;
+    names.push(node.name);
+    nodes = node.children || [];
+  }
+  return names.join(" / ");
+}
+
+function renderLocationPicker(picker) {
+  const tree = (window.__formCache && window.__formCache.tree) || { homes: [] };
+  const homes = tree.homes || [];
+  const homeId = picker.dataset.homeId || "";
+  const roomId = picker.dataset.roomId || "";
+  const chain = (picker.dataset.chain || "").split(",").filter(Boolean);
+  const home = homes.find((item) => String(item.id) === String(homeId));
+  const rooms = home ? home.rooms || [] : [];
+  const room = rooms.find((item) => String(item.id) === String(roomId));
+  const parts = [
+    field("Home", stepSelect("home", null, homes.map((item) => ({ id: item.id, label: item.name })), homeId, "No location yet")),
+    field("Room", stepSelect("room", null, rooms.map((item) => ({ id: item.id, label: item.name })), roomId, home ? "Choose a room" : "Choose a home first")),
+  ];
+  if (room && !(room.locations || []).length) {
+    parts.push(`<p class="small muted">This room has no cupboard or box yet.</p>`);
+  }
+  if (room) {
+    let nodes = room.locations || [];
+    let depth = 0;
+    let parent = null;
+    while (nodes.length) {
+      const label = placeLevelLabel(nodes);
+      const selected = chain[depth] || "";
+      const empty = parent ? `This ${placeWord(parent)}` : (label === "Inside" ? "Choose where" : `Choose a ${label.toLowerCase()}`);
+      parts.push(field(label, stepSelect("storage", depth, nodes.map((node) => ({
+        id: node.id,
+        label: placeOptionLabel(node, nodes),
+      })), selected, empty)));
+      if (!selected) break;
+      parent = nodes.find((node) => String(node.id) === String(selected));
+      if (!parent) break;
+      nodes = parent.children || [];
+      depth += 1;
+    }
+  }
+  const steps = picker.querySelector("[data-steps]");
+  steps.innerHTML = parts.join("");
+  picker.querySelector("[data-location-path]").textContent = locationPickerPath(home, room, chain);
+  steps.querySelectorAll("select").forEach((select) => {
+    select.onchange = () => onLocationStep(picker, select);
+  });
+}
+
+function onLocationStep(picker, select) {
+  const hidden = picker.querySelector('input[type="hidden"]');
+  const level = select.dataset.level;
+  if (level === "home") {
+    picker.dataset.homeId = select.value;
+    picker.dataset.roomId = "";
+    picker.dataset.chain = "";
+    hidden.value = "";
+  } else if (level === "room") {
+    picker.dataset.roomId = select.value;
+    picker.dataset.chain = "";
+    hidden.value = "";
+  } else {
+    const depth = Number(select.dataset.depth || 0);
+    const chain = (picker.dataset.chain || "").split(",").filter(Boolean);
+    const next = select.value ? chain.slice(0, depth).concat(select.value) : chain.slice(0, depth);
+    picker.dataset.chain = next.join(",");
+    hidden.value = next.length ? next[next.length - 1] : "";
+  }
+  renderLocationPicker(picker);
+}
+
+function applyLocationPath(picker) {
+  const hidden = picker.querySelector('input[type="hidden"]');
+  const tree = (window.__formCache && window.__formCache.tree) || { homes: [] };
+  const found = findLocationPath(tree, hidden.value);
+  if (!found) {
+    if (hidden.value) {
+      picker.dataset.homeId = "";
+      picker.dataset.roomId = "";
+      picker.dataset.chain = "";
+      hidden.value = "";
+    }
+    return;
+  }
+  picker.dataset.homeId = String(found.home.id);
+  picker.dataset.roomId = String(found.room.id);
+  picker.dataset.chain = found.chain.map((node) => node.id).join(",");
+}
+
+function bindLocationPickers() {
+  document.querySelectorAll("[data-location-picker]").forEach((picker) => {
+    applyLocationPath(picker);
+    renderLocationPicker(picker);
+  });
+}
+
+function itemLocationPickers() {
+  return [...document.querySelectorAll("#item-form [data-location-picker]")];
+}
+
+function refreshLocationPicker(picker, selectedId) {
+  const hidden = picker.querySelector('input[type="hidden"]');
+  if (selectedId != null && selectedId !== "") hidden.value = String(selectedId);
+  applyLocationPath(picker);
+  renderLocationPicker(picker);
 }
 
 function fittedCornerLine(item) {
@@ -1280,9 +1440,8 @@ async function createItemLocation() {
     });
     const tree = await api("/api/locations/tree");
     window.__formCache.tree = tree;
-    window.__formCache.locations = flattenLocations(tree);
-    const selects = itemLocationSelects();
-    selects.forEach((select) => refreshLocationSelect(select, selects.length === 1 ? created.id : null));
+    const pickers = itemLocationPickers();
+    pickers.forEach((picker) => refreshLocationPicker(picker, pickers.length === 1 ? created.id : null));
     document.getElementById("new-location-name").value = "";
     document.getElementById("new-location").hidden = true;
     syncNewLocation();
@@ -1290,24 +1449,6 @@ async function createItemLocation() {
     error.hidden = false;
     error.textContent = messageOf(err);
   }
-}
-
-function itemLocationSelects() {
-  return [...document.querySelectorAll("#item-form select")].filter((select) => select.name === "location_id" || select.name.startsWith("unit_location_"));
-}
-
-function refreshLocationSelect(select, selectedId) {
-  const previous = select.value;
-  const previousLabel = select.selectedOptions[0] ? select.selectedOptions[0].textContent : "";
-  const chosen = selectedId == null || selectedId === "" ? previous : selectedId;
-  select.innerHTML = locationOptions(chosen);
-  if (previous && ![...select.options].some((option) => option.value === previous)) {
-    const option = document.createElement("option");
-    option.value = previous;
-    option.textContent = previousLabel;
-    select.append(option);
-  }
-  if ([...select.options].some((option) => option.value === String(chosen ?? ""))) select.value = String(chosen ?? "");
 }
 
 function bindPhotoPreview(inputId) {
@@ -1374,6 +1515,7 @@ function bindPage(parts) {
   bindPhotoPreview("item-photo");
   bindPhotoPreview("ai-file");
   bindNewLocation();
+  bindLocationPickers();
   const homePhoto = document.getElementById("home-photo-form");
   if (homePhoto && parts[0] === "objects" && parts[1] === "home" && parts[2]) {
     const showPhotoError = (error) => {

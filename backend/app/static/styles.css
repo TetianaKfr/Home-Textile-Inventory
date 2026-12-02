@@ -135,6 +135,16 @@ textarea { min-height: 80px; }
 .filters > .banner, #object-kind-hint, .photo-edit, .location-field { grid-column: 1 / -1; }
 .location-field { display: grid; gap: 8px; }
 .location-field > .btn { justify-self: start; width: auto; }
+.location-picker { display: grid; gap: 8px; }
+.location-steps {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+}
+.location-steps > p { grid-column: 1 / -1; margin: 0; }
+.location-picker [data-location-path] { margin: 0; }
+.unit-location { display: grid; gap: 6px; }
+.unit-location > .small { margin: 0; }
 .new-location {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));

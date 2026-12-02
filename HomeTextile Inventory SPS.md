@@ -9,7 +9,7 @@
 
 Source: `Home Textile Inventory SRS.pdf`
 
-The rules below follow the current application. Search and filters live on the inventory. Each physical unit keeps its own place. A room or storage location that still holds items cannot be deleted. A negative measurement is never treated as a size. Each home can have one photograph. A bed can record up to four pillow sizes. Beds, tables, and windows are listed by home, then by room, then by name. An editor can change a quantity from 1 to 200 and can archive an item from the list. Filters choose a category group, then a subcategory, and can continue from house to room to storage. Matching can be limited to one home, and a bed’s pillowcases must be an exact fit for the pillow sizes stored on that bed. Matches in the object’s room come first, then the rest of the home, then other homes. A saved set keeps the units it uses. Sheets and duvet covers that fit nothing are listed under Hem or resew. Bed sheets and fitted sheets share the types flat, fitted, and top. Throws are a bedding category. Season is entered once.
+The rules below follow the current application. Search and filters live on the inventory. Each physical unit keeps its own place. A room or storage location that still holds items cannot be deleted. A negative measurement is never treated as a size. Each home can have one photograph. A bed can record up to four pillow sizes. Beds, tables, and windows are listed by home, then by room, then by name. An editor can change a quantity from 1 to 200 and can archive an item from the list. Filters choose a category group, then a subcategory, and can continue from house to room to storage. On an item, the place is chosen the same way: home, then room, then each nested storage level. Matching can be limited to one home, and a bed’s pillowcases must be an exact fit for the pillow sizes stored on that bed. Matches in the object’s room come first, then the rest of the home, then other homes. A saved set keeps the units it uses. Sheets and duvet covers that fit nothing are listed under Hem or resew. Bed sheets and fitted sheets share the types flat, fitted, and top. Throws are a bedding category. Season is entered once.
 
 ## 1. Project Overview
 
@@ -710,6 +710,12 @@ If identical items are stored in different places, the system must be able to tr
 
 When an item is edited, each physical unit has its own location. A new item chooses one location for the units created with it. The location may be left empty.
 
+The place is chosen in steps, not from one long list. The first step is the home. The empty choice is “No location yet” and clears the room and every storage level. The next step is the room. Without a home, that step asks for a home first. Choosing a room clears the storage levels below it. A room with no storage says that it has no cupboard or box yet.
+
+Each following step is one level of nested storage. When every place at that level has the same type, the step is named Cupboard, Box, Shelf, or Drawer. Mixed types are named Inside, and each choice shows the name and the type. The empty choice at the first storage level asks the user to choose that level. Under a place that has children, the empty choice keeps the parent, named as “This cupboard”, “This box”, “This shelf”, or “This drawer”.
+
+The saved location is the deepest storage place selected. A home or a room alone is not a storage location, so the place stays empty until a cupboard, box, shelf, drawer, or other storage place is chosen. The form shows the path as home / room / storage names, or “No location yet”. A stored place that is no longer in the tree is cleared.
+
 ## 9. Item Quantities and Individual Units
 
 The application must distinguish between a general item record and individual physical units when necessary.
@@ -1180,7 +1186,7 @@ The form must display only the attributes relevant to the selected subcategory.
 
 Quantity is required and must be from 1 to 200.
 
-The user can add photographs and specify one storage location for the units created with the item. That location may be left empty.
+The user can add photographs and specify one storage location for the units created with the item. That location is chosen step by step, from home to room to each nested storage level, and it may be left empty.
 
 ### 14.2. AI-Assisted Entry
 
@@ -1202,7 +1208,7 @@ The user reviews the suggestions, corrects them, enters missing details, and sav
 
 Users with sufficient permissions must be able to edit item details, including the storage location of each physical unit.
 
-An item with one unit shows one location field. An item with several units shows one location field per unit.
+An item with one unit shows one location picker. An item with several units shows one location picker per unit. Each picker walks from home to room and then down the nested storage places.
 
 The same form can change the quantity. New units are added when the quantity rises. The newest extra units are archived when it falls.
 
@@ -1552,7 +1558,7 @@ The initial application should not be considered complete until the following re
 - Dimensions are stored consistently in centimeters.
 - Items can be assigned to specific homes and storage locations.
 - Individual physical units can have separate locations and statuses.
-- Editing an item can change the location of each physical unit.
+- Editing an item can change the location of each physical unit, chosen step by step from home to room to nested storage.
 - An editor can change the quantity from 1 to 200. New units are added, and extra units are archived.
 - An editor can archive an item from the list or from its detail, after confirmation.
 - A room or storage location that still contains items cannot be deleted.
