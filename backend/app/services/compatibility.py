@@ -133,17 +133,11 @@ def match_fitted_sheet(mattress: dict, sheet: dict, preferences: dict | None = N
         )
     mattress_depth = _num(mattress, "depth")
     sheet_depth = _num(sheet, "mattress_depth")
-    if mattress_depth is None or sheet_depth is None:
-        if status == "exact":
-            status = "possible"
-        elif status == "acceptable":
-            status = "possible"
-        warnings.append("Fitted corner height or mattress depth is not recorded, so the depth fit is unconfirmed.")
-    elif sheet_depth + 1 < mattress_depth:
-        short = mattress_depth - sheet_depth
-        discrepancies.append(f"The sheet corner allows about {fmt_cm(sheet_depth)} cm, but the mattress is {fmt_cm(mattress_depth)} cm deep.")
-        status = "possible" if short <= 3 and status != "incompatible" else "incompatible"
-        warnings.append("The fitted sheet may not reach around the mattress.")
+    if sheet_depth is not None and mattress_depth is not None and sheet_depth + 1 < mattress_depth:
+        warnings.append(
+            f"Fitted corner height is about {fmt_cm(sheet_depth)} cm and the mattress is {fmt_cm(mattress_depth)} cm deep. "
+            "Width and length still decide the match."
+        )
     if rotated:
         warnings.append("Width and length were compared after turning the sheet, because a sheet can be rotated.")
     explanation = {

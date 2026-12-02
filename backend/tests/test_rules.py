@@ -45,7 +45,10 @@ def test_fitted_sheet_exact_and_too_small():
     small = match_fitted_sheet(mattress, {"width": 90, "length": 190, "mattress_depth": 25})
     assert small.status == "incompatible"
     shallow = match_fitted_sheet(mattress, {"width": 140, "length": 190, "mattress_depth": 12})
-    assert shallow.status == "incompatible"
+    assert shallow.status == "exact"
+    assert any("corner height" in warning.lower() for warning in shallow.warnings)
+    missing_height = match_fitted_sheet(mattress, {"width": 140, "length": 190})
+    assert missing_height.status == "exact"
 
 
 def test_flat_sheet_uses_suggested_overhang():

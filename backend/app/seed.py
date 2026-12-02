@@ -27,6 +27,7 @@ DEMO_PASSWORD = "Demo1234!"
 
 
 SHEET_TYPE_OPTIONS = ["flat", "fitted", "top"]
+CORNER_HEIGHT_FIELD = {"key": "mattress_depth", "label": "Fitted corner height", "type": "number", "unit": "cm"}
 
 
 def _sync_sheet_types(db) -> None:
@@ -38,12 +39,23 @@ def _sync_sheet_types(db) -> None:
         schema = dict(row.attribute_schema or {})
         fields = []
         updated = False
+        has_corner = False
         for field in schema.get("fields") or []:
             field = dict(field)
             if field.get("key") == "sheet_type" and list(field.get("options") or []) != SHEET_TYPE_OPTIONS:
                 field["options"] = list(SHEET_TYPE_OPTIONS)
                 updated = True
+            if field.get("key") == "mattress_depth":
+                has_corner = True
+                if field.get("label") != CORNER_HEIGHT_FIELD["label"] or field.get("unit") != "cm":
+                    field["label"] = CORNER_HEIGHT_FIELD["label"]
+                    field["type"] = "number"
+                    field["unit"] = "cm"
+                    updated = True
             fields.append(field)
+        if not has_corner:
+            fields.append(dict(CORNER_HEIGHT_FIELD))
+            updated = True
         if updated:
             schema["fields"] = fields
             row.attribute_schema = schema

@@ -1,7 +1,7 @@
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from app.models import CompatibilityRule, HouseholdObject, Item
+from app.models import Category, CompatibilityRule, HouseholdObject, Item, ItemUnit, SavedSet, SetLink
 from app.services.places import location_catalog
 from app.services.compatibility import (
     RANK,
@@ -60,9 +60,84 @@ def _usable_units(item: Item):
     ]
 
 
+def _unit_place_rank(unit, loc_room: dict, room_home: dict, room_id: int | None, home_id: int | None) -> int:
+    """0 in the object's room, 1 elsewhere in its home, 2 another home or no place."""
+    room = loc_room.get(unit.location_id)
+    if room is None:
+        return 2
+    if room_id is not None and room == room_id:
+        return 0
+    home = room_home.get(room)
+    if home_id is not None and home == home_id:
+        return 1
+    return 2
+
+
+def _place_rank(item, loc_room: dict, room_home: dict, room_id: int | None, home_id: int | None) -> int:
+    """0 in the object's room, 1 elsewhere in its home, 2 another home or no place."""
+    best = 2
+    for unit in _usable_units(item):
+        rank = _unit_place_rank(unit, loc_room, room_home, room_id, home_id)
+        if rank == 0:
+            return 0
+        if rank < best:
+            best = rank
+    return best
+
+
+def _closest_rank(rows) -> int:
+    ranks = [row.get("place_rank", 2) for row in rows or []]
+    return min(ranks) if ranks else 2
+
+
+_MAIN_ROLES = {"fitted_sheet", "flat_sheet", "duvet", "duvet_cover", "tablecloth", "curtain"}
+
+
+def _combo_place_key(combo) -> tuple[int, int]:
+    """Closest main piece, then how many main pieces sit outside the room."""
+    mains = [part for part in combo.get("items") or [] if part.get("role") in _MAIN_ROLES]
+    chosen = mains or combo.get("items") or []
+    ranks = [part.get("place_rank", 2) for part in chosen]
+    if not ranks:
+        return (2, 0)
+    return (min(ranks), sum(1 for rank in ranks if rank > 0))
+
+
+def _room_then_rest(rows, rest=3, room_limit=8, rank_of=None):
+    """Every same-room candidate first, then a short list from farther away."""
+    rank_of = rank_of or (lambda row: row.get("place_rank", 2) if row else 2)
+    room = [row for row in rows if row is not None and rank_of(row) == 0][:room_limit]
+    later = [row for row in rows if row is None or rank_of(row) != 0]
+    if not room:
+        return list(rows[:room_limit])
+    return room + later[:rest]
+
+
+def _keep_by_place(rows, room_limit=6, later_limit=4):
+    """Show the room combinations, then combinations found farther away."""
+    has_room = any(row.get("place_rank", 2) == 0 for row in rows)
+    room = []
+    later = []
+    seen = set()
+    farther = later_limit if has_room else room_limit
+    for row in rows:
+        key = tuple(sorted(part["item_id"] for part in row["items"]))
+        if key in seen:
+            continue
+        seen.add(key)
+        if row.get("place_rank", 2) == 0:
+            if len(room) < room_limit:
+                room.append(row)
+        elif len(later) < farther:
+            later.append(row)
+    later.sort(key=lambda row: row.get("place_rank", 2))
+    return room + later
+
+
 def _brief(item: Item, path, role: str, verdict: dict) -> dict:
     units = _usable_units(item)
     main = next((photo for photo in item.photos if photo.is_main), None) or (item.photos[0] if item.photos else None)
+    ranker = getattr(path, "place_rank", None)
     return {
         "item_id": item.id,
         "name": item.name,
@@ -76,6 +151,7 @@ def _brief(item: Item, path, role: str, verdict: dict) -> dict:
         "quantity": len(units),
         "statuses": sorted({unit.status for unit in units}),
         "locations": sorted({path(unit.location_id) for unit in units}),
+        "place_rank": ranker(item) if ranker else 2,
         "photo_id": main.id if main else None,
         "technical": verdict,
     }
@@ -112,6 +188,143 @@ def _scope_to_home(items: list, location_ids: set[int] | None) -> list:
     return scoped
 
 
+_SHARED_ON_SAME_BED = {"mattress-protector", "pillow-protector"}
+
+
+def reservation_applies(slug: str | None, object_id: int | None, share_object_id: int | None) -> bool:
+    """A protector saved for this bed stays free for another set on that same bed."""
+    return not (slug in _SHARED_ON_SAME_BED and share_object_id is not None and object_id == share_object_id)
+
+
+def duvet_is_reserved(status: str | None, object_id: int | None, share_object_id: int | None) -> bool:
+    """An available duvet can be used on any bed. An in-use duvet stays on its own bed."""
+    if (status or "available") == "available":
+        return False
+    if status == "in_use" and share_object_id is not None and object_id == share_object_id:
+        return False
+    return True
+
+
+def reserved_by_saved_sets(db: Session, family_id: int, share_object_id: int | None = None) -> tuple[set[int], set[int], set[int]]:
+    """Units kept by a saved set, items kept in full, and pieces shared with this same bed."""
+    rows = db.execute(
+        select(SetLink.item_id, SetLink.unit_id, SavedSet.object_id, Category.slug, ItemUnit.status)
+        .join(SavedSet, SetLink.set_id == SavedSet.id)
+        .join(Item, SetLink.item_id == Item.id)
+        .outerjoin(Category, Item.category_id == Category.id)
+        .outerjoin(ItemUnit, SetLink.unit_id == ItemUnit.id)
+        .where(SavedSet.family_id == family_id, SavedSet.archived.is_(False))
+    ).all()
+    unit_ids: set[int] = set()
+    whole_items: set[int] = set()
+    shared_items: set[int] = set()
+    unnamed_duvets: list[tuple[int, int | None]] = []
+    for item_id, unit_id, object_id, slug, status in rows:
+        if slug == "duvet" and unit_id is None:
+            unnamed_duvets.append((item_id, object_id))
+            continue
+        if slug == "duvet":
+            _keep_duvet(item_id, unit_id, status, object_id, share_object_id, unit_ids, shared_items)
+            continue
+        if not reservation_applies(slug, object_id, share_object_id):
+            shared_items.add(item_id)
+            continue
+        if unit_id is None:
+            whole_items.add(item_id)
+        else:
+            unit_ids.add(unit_id)
+    if unnamed_duvets:
+        item_ids = {item_id for item_id, _object_id in unnamed_duvets}
+        units = list(db.scalars(select(ItemUnit).where(ItemUnit.item_id.in_(item_ids))))
+        grouped: dict[int, list] = {}
+        for unit in units:
+            grouped.setdefault(unit.item_id, []).append(unit)
+        for item_id, object_id in unnamed_duvets:
+            for unit in grouped.get(item_id, []):
+                if unit.archived or unit.status in {"archived", "damaged"}:
+                    continue
+                _keep_duvet(item_id, unit.id, unit.status, object_id, share_object_id, unit_ids, shared_items)
+    return unit_ids, whole_items, shared_items
+
+
+def _keep_duvet(item_id, unit_id, status, object_id, share_object_id, unit_ids: set[int], shared_items: set[int]) -> None:
+    if not duvet_is_reserved(status, object_id, share_object_id):
+        tied_here = share_object_id is not None and object_id == share_object_id
+        if status == "in_use" or tied_here:
+            shared_items.add(item_id)
+        return
+    if unit_id is not None:
+        unit_ids.add(unit_id)
+
+
+def without_in_use_duvets(items: list, shared_ids: set[int]) -> tuple[list, bool]:
+    """An in-use duvet stays with the bed it is tied to. An available duvet can be used elsewhere."""
+    kept = []
+    held = False
+    for item in items:
+        slug = item.category.slug if getattr(item, "category", None) else ""
+        if slug != "duvet" or item.id in shared_ids:
+            kept.append(item)
+            continue
+        usable = _usable_units(item)
+        free = [unit for unit in usable if unit.status != "in_use"]
+        if len(free) != len(usable):
+            held = True
+        if not free:
+            continue
+        kept.append(item if len(free) == len(usable) else _HomeScoped(item, free))
+    return kept, held
+
+
+def _include_saved_pieces(shown: list, combinations: list, preferred_ids: set[int]) -> list:
+    """Keep one strong combination for a duvet already saved on this bed."""
+    if not preferred_ids:
+        return shown
+    present = {part["item_id"] for row in shown for part in row["items"]}
+    missing = set(preferred_ids) - present
+    if not missing:
+        return shown
+    extra = list(shown)
+    covered: set[int] = set()
+    for row in combinations:
+        found = {part["item_id"] for part in row["items"]} & missing
+        if not found or found <= covered:
+            continue
+        extra.append(row)
+        covered |= found
+        if covered >= missing:
+            break
+    return extra
+
+
+def without_saved_units(items: list, unit_ids: set[int], whole_items: set[int]) -> tuple[list, bool]:
+    """Leave out pieces already kept in a saved set."""
+    if not unit_ids and not whole_items:
+        return items, False
+    kept = []
+    held = False
+    for item in items:
+        if item.id in whole_items:
+            held = True
+            continue
+        usable = _usable_units(item)
+        free = [unit for unit in usable if getattr(unit, "id", None) not in unit_ids]
+        if len(free) != len(usable):
+            held = True
+        if not free:
+            continue
+        kept.append(item if len(free) == len(usable) else _HomeScoped(item, free))
+    return kept, held
+
+
+def units_free_for_set(item, unit_ids: set[int], whole_items: set[int], rank_of) -> list:
+    """Usable units of this item that are not already kept in a saved set, closest first."""
+    if getattr(item, "id", None) in whole_items:
+        return []
+    free = [unit for unit in _usable_units(item) if getattr(unit, "id", None) not in unit_ids]
+    return sorted(free, key=rank_of)
+
+
 def _load_items(db: Session, family_id: int) -> list[Item]:
     stmt = (
         select(Item)
@@ -125,6 +338,18 @@ def _by_slug(items: list[Item], slugs: set[str]) -> list[Item]:
     return [item for item in items if item.category and item.category.slug in slugs]
 
 
+def _sheet_fit(item: Item) -> str:
+    """A fitted sheet matches the mattress. A flat or top sheet needs an overhang."""
+    declared = str((item.attributes or {}).get("sheet_type") or "").strip().lower()
+    if declared == "fitted":
+        return "fitted"
+    if declared in {"flat", "top"}:
+        return "flat"
+    if item.category and item.category.slug == "fitted-sheet":
+        return "fitted"
+    return "flat"
+
+
 def build_match(db: Session, family_id: int, obj: HouseholdObject, overrides: dict | None, preferences: dict, home_id: int | None = None) -> dict:
     homes, rooms, locations, path = location_catalog(db, family_id)
     location_ids, home_label = _home_scope(homes, rooms, locations, home_id)
@@ -135,6 +360,15 @@ def build_match(db: Session, family_id: int, obj: HouseholdObject, overrides: di
         controlled = {rule.target_slug for rule in rules}
         items = [item for item in items if item.category.slug not in controlled or item.category.slug in enabled]
     items = _scope_to_home(items, location_ids)
+    share_object_id = obj.id if obj.kind in {"bed", "mattress"} else None
+    unit_ids, whole_items, shared_ids = reserved_by_saved_sets(db, family_id, share_object_id)
+    items, held_saved = without_saved_units(items, unit_ids, whole_items)
+    items, held_in_use = without_in_use_duvets(items, shared_ids)
+    held_back = held_saved or held_in_use
+    shared_ids = {item.id for item in items if item.id in shared_ids and item.category and item.category.slug == "duvet"}
+    loc_room = {location.id: location.room_id for location in locations}
+    room_home = {room.id: room.home_id for room in rooms}
+    path.place_rank = lambda item: _place_rank(item, loc_room, room_home, obj.room_id, obj.home_id)
     target = _object_dims(obj)
     prefs = dict(preferences or {})
     if overrides:
@@ -146,9 +380,19 @@ def build_match(db: Session, family_id: int, obj: HouseholdObject, overrides: di
     elif obj.kind == "window":
         result = _match_window(obj, target, items, path, prefs, fullness_default)
     else:
-        result = _match_bed(obj, target, items, path, prefs, overhang_default)
-    result["search_note"] = f"Textiles in this result are taken from {home_label}."
+        result = _match_bed(obj, target, items, path, prefs, overhang_default, shared_ids)
+    if obj.room_id and home_id is None:
+        result["search_note"] = "Matches in this room come first, then the rest of the home, then other homes."
+    elif obj.room_id:
+        result["search_note"] = f"Matches in this room come first, then other rooms in {home_label}."
+    else:
+        result["search_note"] = f"Textiles in this result are taken from {home_label}."
     result["search_home_id"] = home_id
+    result["reserved_note"] = (
+        "Pieces already saved in a set are left out of these combinations."
+        if held_back
+        else ""
+    )
     return result
 
 
@@ -166,9 +410,9 @@ def _match_table(obj, target, items, path, prefs, overhang_default) -> dict:
             rejected.append(payload)
         else:
             cloths.append(payload)
-    cloths.sort(key=lambda row: (-RANK[row["technical"]["status"]], -row["technical"]["score"]))
+    cloths.sort(key=lambda row: (row.get("place_rank", 2), -RANK[row["technical"]["status"]], -row["technical"]["score"]))
     combinations = []
-    for row in cloths[:8]:
+    for row in _room_then_rest(cloths, rest=4, room_limit=8):
         combinations.append(
             {
                 "technical_status": row["technical"]["status"],
@@ -208,7 +452,7 @@ def _match_window(obj, target, items, path, prefs, fullness_default) -> dict:
         verdict = match_curtain(target, _attrs(item), prefs, fullness_default)
         payload = _brief(item, path, "curtain", verdict.as_dict())
         (rejected if verdict.status == "incompatible" else found).append(payload)
-    found.sort(key=lambda row: (-RANK[row["technical"]["status"]], -row["technical"]["score"]))
+    found.sort(key=lambda row: (row.get("place_rank", 2), -RANK[row["technical"]["status"]], -row["technical"]["score"]))
     combinations = [
         {
             "technical_status": row["technical"]["status"],
@@ -219,7 +463,7 @@ def _match_window(obj, target, items, path, prefs, fullness_default) -> dict:
             "missing": [],
             "explanation": row["technical"]["explanation"],
         }
-        for row in found[:8]
+        for row in _room_then_rest(found, rest=4, room_limit=8)
     ]
     missing = []
     if not found:
@@ -238,7 +482,7 @@ def _match_window(obj, target, items, path, prefs, fullness_default) -> dict:
     return _envelope(obj, combinations, rejected, missing, prefs)
 
 
-def _match_bed(obj, target, items, path, prefs, overhang_default) -> dict:
+def _match_bed(obj, target, items, path, prefs, overhang_default, preferred_ids: set[int] | None = None) -> dict:
     mattress = {
         "width": target.get("width"),
         "length": target.get("length"),
@@ -246,13 +490,14 @@ def _match_bed(obj, target, items, path, prefs, overhang_default) -> dict:
     }
     sheets = []
     rejected = []
-    for item in _by_slug(items, {"fitted-sheet"}):
-        verdict = match_fitted_sheet(mattress, _attrs(item), prefs)
-        row = _brief(item, path, "fitted_sheet", verdict.as_dict())
-        (rejected if verdict.status == "incompatible" else sheets).append(row)
-    for item in _by_slug(items, {"bed-sheet"}):
-        verdict = match_flat_sheet(mattress, _attrs(item), prefs, overhang_default)
-        row = _brief(item, path, "flat_sheet", verdict.as_dict())
+    for item in _by_slug(items, {"fitted-sheet", "bed-sheet"}):
+        if _sheet_fit(item) == "fitted":
+            verdict = match_fitted_sheet(mattress, _attrs(item), prefs)
+            role = "fitted_sheet"
+        else:
+            verdict = match_flat_sheet(mattress, _attrs(item), prefs, overhang_default)
+            role = "flat_sheet"
+        row = _brief(item, path, role, verdict.as_dict())
         (rejected if verdict.status == "incompatible" else sheets).append(row)
     protectors = []
     for item in _by_slug(items, {"mattress-protector"}):
@@ -298,6 +543,7 @@ def _match_bed(obj, target, items, path, prefs, overhang_default) -> dict:
                 }
             )
     if duvets and not covers:
+        duvets = sorted(duvets, key=lambda item: path.place_rank(item))
         duvet_pairs = [
             {
                 "status": "possible",
@@ -325,13 +571,25 @@ def _match_bed(obj, target, items, path, prefs, overhang_default) -> dict:
         optional=True,
     )
 
-    sheets.sort(key=lambda row: (-RANK[row["technical"]["status"]], -row["technical"]["score"]))
-    protectors.sort(key=lambda row: (-RANK[row["technical"]["status"]], -row["technical"]["score"]))
-    duvet_pairs.sort(key=lambda pair: (-RANK[pair["status"]], -pair["score"], -pair["visual"]) if pair else (0, 0, 0))
+    sheets.sort(key=lambda row: (row.get("place_rank", 2), -RANK[row["technical"]["status"]], -row["technical"]["score"]))
+    protectors.sort(key=lambda row: (row.get("place_rank", 2), -RANK[row["technical"]["status"]], -row["technical"]["score"]))
+    duvet_pairs.sort(
+        key=lambda pair: (
+            _closest_rank(pair["rows"]) if pair else 2,
+            -RANK[pair["status"]] if pair else 0,
+            -pair["score"] if pair else 0,
+            -pair["visual"] if pair else 0,
+        )
+    )
 
     combinations = []
-    sheet_choices = sheets[:3] or [None]
-    duvet_choices = duvet_pairs[:3] or [None]
+    sheet_choices = _room_then_rest(sheets, rest=3, room_limit=6) or [None]
+    duvet_choices = _room_then_rest(
+        duvet_pairs,
+        rest=3,
+        room_limit=6,
+        rank_of=lambda pair: _closest_rank(pair["rows"]) if pair else 2,
+    ) or [None]
     for sheet in sheet_choices:
         for duvet_pair in duvet_choices:
             parts = []
@@ -393,29 +651,30 @@ def _match_bed(obj, target, items, path, prefs, overhang_default) -> dict:
                 if scores:
                     visual = round(sum(scores) / len(scores))
                     visual_bits.extend(texts)
-            combinations.append(
-                {
-                    "technical_status": technical,
-                    "technical_score": min((part["technical"]["score"] for part in parts), default=0),
-                    "visual_score": visual,
-                    "visual_explanation": " ".join(visual_bits) or "Not enough color information for a visual score.",
-                    "items": parts,
-                    "missing": missing,
-                    "explanation": " ".join(part["technical"]["explanation"] for part in parts if part["technical"].get("explanation")),
-                }
-            )
-    combinations.sort(key=lambda row: (-RANK[row["technical_status"]], -(row["visual_score"] or 0), -row["technical_score"]))
-    # Drop duplicate item groupings.
-    unique = []
-    seen = set()
-    for row in combinations:
-        key = tuple(sorted(part["item_id"] for part in row["items"]))
-        if key in seen:
-            continue
-        seen.add(key)
-        unique.append(row)
-        if len(unique) == 6:
-            break
+            ordered = sorted(parts, key=lambda part: part.get("place_rank", 2))
+            draft = {
+                "technical_status": technical,
+                "technical_score": min((part["technical"]["score"] for part in parts), default=0),
+                "visual_score": visual,
+                "visual_explanation": " ".join(visual_bits) or "Not enough color information for a visual score.",
+                "items": ordered,
+                "missing": missing,
+                "explanation": " ".join(part["technical"]["explanation"] for part in parts if part["technical"].get("explanation")),
+            }
+            closest, outside = _combo_place_key(draft)
+            draft["place_rank"] = closest
+            draft["outside_room"] = outside
+            combinations.append(draft)
+    combinations.sort(
+        key=lambda row: (
+            row.get("place_rank", 2),
+            row.get("outside_room", 0),
+            -RANK[row["technical_status"]],
+            -(row["visual_score"] or 0),
+            -row["technical_score"],
+        )
+    )
+    unique = _include_saved_pieces(_keep_by_place(combinations), combinations, preferred_ids or set())
     top_missing = list(unique[0]["missing"]) if unique else list(pillow_plan["missing"]) + list(guards["missing"])
     if not sheets and not any(entry.get("category") == "Sheet" for entry in top_missing):
         top_missing.append(
@@ -470,8 +729,9 @@ def _assign_bed_pillows(
             verdict = match_pillowcase(pillow, _attrs(case), prefs)
             if verdict.status != "exact":
                 continue
-            rank = (RANK[verdict.status], verdict.score)
-            if best is None or rank > best[0]:
+            near = path.place_rank(case) if getattr(path, "place_rank", None) else 2
+            rank = (near, -RANK[verdict.status], -verdict.score)
+            if best is None or rank < best[0]:
                 best = (rank, case, verdict)
         if best is None:
             _count_missing(missing_sizes, pillow["width"], pillow["length"])

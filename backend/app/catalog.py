@@ -73,11 +73,12 @@ def system_categories() -> list[dict]:
     return [
         category("bed-sheet", "Bed sheets", bedding, "textile", ["width", "length"], [
             _sel("sheet_type", "Sheet type", ["flat", "fitted", "top"]),
+            _num("mattress_depth", "Fitted corner height"),
         ]),
         category("fitted-sheet", "Fitted sheets", bedding, "textile", ["width", "length"], [
             _sel("sheet_type", "Sheet type", ["flat", "fitted", "top"]),
             _text("elastic", "Fitted sheet elastic configuration"),
-            _num("mattress_depth", "Mattress depth compatibility"),
+            _num("mattress_depth", "Fitted corner height"),
         ]),
         category("duvet-cover", "Duvet covers", bedding, "textile", ["width", "length"], [
             _sel("closure", "Closure type", CLOSURES),

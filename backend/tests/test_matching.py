@@ -1,6 +1,22 @@
 from types import SimpleNamespace
 
-from app.services.matching import _assign_bed_pillows, _bed_pillow_sizes, _home_scope, _scope_to_home, _usable_units
+from app.services.matching import (
+    _assign_bed_pillows,
+    _bed_pillow_sizes,
+    _home_scope,
+    _include_saved_pieces,
+    _keep_by_place,
+    _place_rank,
+    _room_then_rest,
+    _scope_to_home,
+    _sheet_fit,
+    _usable_units,
+    duvet_is_reserved,
+    reservation_applies,
+    units_free_for_set,
+    without_in_use_duvets,
+    without_saved_units,
+)
 
 
 class _Unit:
@@ -146,3 +162,161 @@ def test_damaged_pillowcase_units_are_not_used():
     plan, _rejected = _assign([{"width": 60, "length": 60}], [_case(1, 60, 60, quantity=0, damaged=2)])
     assert plan["rows"] == []
     assert plan["missing"][0]["required"] == "60 × 60 cm"
+
+
+def test_sheet_type_decides_fitted_or_flat_fit():
+    fitted_in_flat_category = SimpleNamespace(
+        attributes={"sheet_type": "fitted"},
+        category=SimpleNamespace(slug="bed-sheet"),
+    )
+    top_sheet = SimpleNamespace(
+        attributes={"sheet_type": "top"},
+        category=SimpleNamespace(slug="bed-sheet"),
+    )
+    unmarked_fitted = SimpleNamespace(attributes={}, category=SimpleNamespace(slug="fitted-sheet"))
+    assert _sheet_fit(fitted_in_flat_category) == "fitted"
+    assert _sheet_fit(top_sheet) == "flat"
+    assert _sheet_fit(unmarked_fitted) == "fitted"
+
+
+def _located(item_id, location_id):
+    unit = _Unit()
+    unit.location_id = location_id
+    return SimpleNamespace(id=item_id, units=[unit])
+
+
+def test_place_rank_puts_the_room_before_the_home_and_other_homes():
+    loc_room = {1: 10, 2: 11, 3: 20}
+    room_home = {10: 1, 11: 1, 20: 2}
+    assert _place_rank(_located(1, 1), loc_room, room_home, 10, 1) == 0
+    assert _place_rank(_located(2, 2), loc_room, room_home, 10, 1) == 1
+    assert _place_rank(_located(3, 3), loc_room, room_home, 10, 1) == 2
+    both = SimpleNamespace(units=[_Unit(), _Unit()])
+    both.units[0].location_id = 3
+    both.units[1].location_id = 1
+    assert _place_rank(both, loc_room, room_home, 10, 1) == 0
+    assert _place_rank(_located(4, None), loc_room, room_home, 10, 1) == 2
+
+
+def test_room_candidates_are_kept_ahead_of_other_places():
+    rows = [
+        {"place_rank": 2, "name": "other"},
+        {"place_rank": 0, "name": "room"},
+        {"place_rank": 1, "name": "home"},
+    ]
+    ordered = sorted(rows, key=lambda row: row["place_rank"])
+    picked = _room_then_rest(ordered, rest=1, room_limit=6)
+    assert [row["name"] for row in picked] == ["room", "home"]
+
+
+def test_shown_combinations_list_the_room_before_other_places():
+    room = {"items": [{"item_id": 1}], "place_rank": 0}
+    home = {"items": [{"item_id": 2}], "place_rank": 1}
+    other = {"items": [{"item_id": 3}], "place_rank": 2}
+    shown = _keep_by_place([other, room, home])
+    assert [row["place_rank"] for row in shown] == [0, 1, 2]
+
+
+def test_protectors_stay_available_for_another_set_on_the_same_bed():
+    for slug in ("mattress-protector", "pillow-protector"):
+        assert reservation_applies(slug, 11, 11) is False
+        assert reservation_applies(slug, 11, 6) is True
+        assert reservation_applies(slug, 11, None) is True
+    assert reservation_applies("fitted-sheet", 11, 11) is True
+    assert reservation_applies(None, 11, 11) is True
+
+
+def test_an_available_duvet_can_be_used_on_any_bed_and_an_in_use_duvet_stays_put():
+    assert duvet_is_reserved("available", 11, 6) is False
+    assert duvet_is_reserved("available", 11, 11) is False
+    assert duvet_is_reserved("in_use", 11, 11) is False
+    assert duvet_is_reserved("in_use", 11, 6) is True
+    assert duvet_is_reserved("in_use", 11, None) is True
+    duvet = _case(40, 220, 200, quantity=2)
+    duvet.category = SimpleNamespace(name="Duvets", slug="duvet")
+    duvet.units[0].id = 1
+    duvet.units[0].status = "available"
+    duvet.units[1].id = 2
+    duvet.units[1].status = "in_use"
+    kept, held = without_in_use_duvets([duvet], set())
+    assert held is True
+    assert [unit.id for unit in _usable_units(kept[0])] == [1]
+    kept_here, held_here = without_in_use_duvets([duvet], {40})
+    assert held_here is False
+    assert [unit.id for unit in _usable_units(kept_here[0])] == [1, 2]
+
+
+def test_a_saved_duvet_stays_in_the_shown_combinations():
+    shown = [{"items": [{"item_id": 1}]}]
+    saved = {"items": [{"item_id": 40}, {"item_id": 1}]}
+    later = {"items": [{"item_id": 9}]}
+    kept = _include_saved_pieces(shown, [shown[0], later, saved], {40})
+    assert kept[-1]["items"][0]["item_id"] == 40
+    assert _include_saved_pieces(shown, [shown[0], saved], set()) == shown
+    assert _include_saved_pieces([saved], [saved], {40}) == [saved]
+
+
+def test_units_saved_in_a_set_are_left_out_of_other_combinations():
+    case = _case(1, 60, 60, quantity=3)
+    for index, unit in enumerate(case.units, start=10):
+        unit.id = index
+    other = _case(2, 60, 60, quantity=1)
+    other.units[0].id = 20
+    kept, held = without_saved_units([case, other], {10, 11}, set())
+    assert held is True
+    assert [item.id for item in kept] == [1, 2]
+    assert len(_usable_units(kept[0])) == 1
+    plan, _rejected = _assign(
+        [{"width": 60, "length": 60}, {"width": 60, "length": 60}, {"width": 60, "length": 60}],
+        kept,
+    )
+    assert [row["item_id"] for row in plan["rows"]] == [1, 2]
+    assert plan["missing"] == [
+        {
+            "category": "Pillowcase",
+            "reason": "1 suitable pillowcase is still missing.",
+            "required": "60 × 60 cm",
+        }
+    ]
+
+
+def test_an_older_saved_link_keeps_the_whole_item_out():
+    case = _case(1, 60, 60, quantity=2)
+    kept, held = without_saved_units([case], set(), {1})
+    assert kept == []
+    assert held is True
+
+
+def test_other_reservations_leave_this_item_available():
+    case = _case(1, 60, 60, quantity=1)
+    case.units[0].id = 5
+    kept, held = without_saved_units([case], {9}, set())
+    assert kept == [case]
+    assert held is False
+
+
+def test_a_saved_set_takes_the_closest_free_units_first():
+    item = _case(1, 60, 60, quantity=2)
+    item.units[0].id = 1
+    item.units[0].location_id = 3
+    item.units[1].id = 2
+    item.units[1].location_id = 1
+    free = units_free_for_set(item, set(), set(), lambda unit: 0 if unit.location_id == 1 else 2)
+    assert [unit.id for unit in free] == [2, 1]
+    assert free[:1][0].id == 2
+    taken = units_free_for_set(item, {2}, set(), lambda unit: 0 if unit.location_id == 1 else 2)
+    assert [unit.id for unit in taken] == [1]
+    assert units_free_for_set(item, set(), {1}, lambda unit: 0) == []
+
+
+def test_pillowcase_in_the_bed_room_is_chosen_before_one_elsewhere():
+    near = _case(1, 60, 60)
+    far = _case(2, 60, 60)
+
+    def path(_location):
+        return ""
+
+    path.place_rank = lambda item: 0 if item.id == 1 else 2
+    plan = _assign_bed_pillows([{"width": 60, "length": 60}], [far, near], path, {}, [])
+    assert plan["rows"][0]["item_id"] == 1
+    assert plan["rows"][0]["place_rank"] == 0

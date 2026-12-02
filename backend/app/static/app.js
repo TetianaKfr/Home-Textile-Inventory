@@ -399,14 +399,17 @@ async function itemDetailView(id) {
           <p>Color: ${esc(item.primary_color || "unknown")}${sourceNote("primary_color")} ${item.secondary_colors.length ? "· also " + esc(item.secondary_colors.join(", ")) : ""}</p>
           <p>Pattern: ${esc(item.pattern || "unknown")}${sourceNote("pattern")} · Material: ${esc(item.material || "unknown")}${sourceNote("material")}</p>
           <p>Brand: ${esc(item.brand || "—")} · Season: ${esc(item.seasonality || "—")}</p>
+          ${fittedCornerLine(item)}
           <p>${esc(item.description || item.notes || "")}</p>
-          ${Object.entries(item.attributes || {}).map(([key, value]) => `<p>${esc(key.replaceAll("_", " "))}: ${esc(value)}</p>`).join("")}
+          ${Object.entries(item.attributes || {}).filter(([key]) => key !== "mattress_depth").map(([key, value]) => `<p>${esc(key.replaceAll("_", " "))}: ${esc(value)}</p>`).join("")}
         </section>
       </section>
       <aside>
         <section class="panel">
           <h2>Physical units</h2>
-          ${item.units.map((unit) => `<div style="margin-bottom:10px"><span class="pill ${esc(unit.status)}">${esc(unit.status.replaceAll("_", " "))}</span>${placeDetails(unit)}</div>`).join("") || "<p>No units.</p>"}
+          ${item.units.map((unit) => `<div style="margin-bottom:10px"><span class="pill ${esc(unit.status)}">${esc(unit.status.replaceAll("_", " "))}</span>
+            ${canEdit() ? `<label class="small">Status <select data-unit-status="${unit.id}">${(state.meta.statuses || []).map((status) => `<option value="${esc(status)}" ${unit.status === status ? "selected" : ""}>${esc(status.replaceAll("_", " "))}</option>`).join("")}</select></label>` : ""}
+            ${placeDetails(unit)}</div>`).join("") || "<p>No units.</p>"}
           <p class="small muted">Quantity ${item.quantity}. Version ${item.version}.</p>
         </section>
         <section class="panel" style="margin-top:12px">
@@ -430,13 +433,23 @@ async function itemFormView(id) {
   const selectedGroup = selectedCategory ? groupName(selectedCategory) : (groups[0] || "");
   const inGroup = categoriesInGroup(categories, selectedGroup);
   const selectedSub = selectedCategory ? selectedCategory.id : (inGroup[0] ? inGroup[0].id : "");
-  window.__formCache = { categories, locations, existing };
+  window.__formCache = { categories, locations, existing, tree };
   return `<div class="top"><h1>${existing ? "Edit item" : "Add item"}</h1></div>
     <form id="item-form" class="panel filters">
-      ${canEdit() && !existing ? `<div class="banner">AI can estimate color from a photograph. It will leave measurements, material, and brand empty.</div>
-        ${field("Photograph for suggestions", `<input id="ai-file" type="file" accept="image/*">`)}
+      ${canEdit() && !existing ? `<div class="photo-edit">
+        <div class="banner">AI can estimate color from a photograph. It will leave measurements, material, and brand empty.</div>
+        ${field("Photograph", `<input id="ai-file" type="file" accept="image/*">`)}
+        <img id="photo-preview" alt="" hidden>
         <button class="btn secondary" id="ai-btn" type="button">Suggest from photograph</button>
-        <p id="ai-note" class="small"></p>` : ""}
+        <p id="ai-note" class="small"></p>
+      </div>` : ""}
+      ${canEdit() && existing ? `<div class="photo-edit">
+        ${existing.photos && existing.photos.length
+          ? `<div class="gallery">${existing.photos.map((photo) => `<img src="${photoUrl(photo.id)}" alt="">`).join("")}</div>`
+          : `<p class="muted">No photograph yet.</p>`}
+        ${field("Add a photograph", `<input id="item-photo" type="file" accept="image/*">`)}
+        <img id="photo-preview" alt="" hidden>
+      </div>` : ""}
       ${field("Category", `<select id="category-group" required>${groups.map((name) => `<option value="${esc(name)}" ${selectedGroup === name ? "selected" : ""}>${esc(name)}</option>`).join("")}</select>`)}
       ${field("Subcategory", `<select name="category_id" id="category" required>${categorySelectHtml(inGroup, selectedSub)}</select>`)}
       ${field("Name", `<input name="name" required value="${esc(existing ? existing.name : "")}">`)}
@@ -471,15 +484,28 @@ function locationOptions(selectedId) {
   return `<option value="">No location yet</option>${locations.map((loc) => `<option value="${loc.id}" ${String(loc.id) === selected ? "selected" : ""}>${esc(loc.label)}</option>`).join("")}`;
 }
 
+function locationAdder() {
+  if (!canEdit()) return "";
+  return `<button class="btn secondary" id="add-location" type="button">Add location</button>
+    <div id="new-location" class="new-location" hidden>
+      ${field("Home", `<select id="new-home"></select>`)}
+      ${field("Room", `<select id="new-room"></select>`)}
+      ${field("Inside", `<select id="new-parent"></select>`)}
+      ${field("Type", `<select id="new-type"><option value="shelf">shelf</option><option value="drawer">drawer</option><option value="box">box</option><option value="cupboard">cupboard</option></select>`)}
+      ${field("Name", `<input id="new-location-name" placeholder="Box 4">`)}
+      <button class="btn" id="save-location" type="button">Add to storage</button>
+      <p id="location-error" class="banner error" hidden></p>
+    </div>`;
+}
+
 function locationFields(existing) {
   const units = existing && existing.units ? existing.units : [];
-  if (!existing || units.length === 0) {
-    return field("Location", `<select name="location_id">${locationOptions("")}</select>`);
-  }
-  if (units.length === 1) {
-    return field("Location", `<select name="unit_location_${units[0].id}">${locationOptions(units[0].location_id)}</select>`);
-  }
-  return units.map((unit, index) => field(`Unit ${index + 1} location`, `<select name="unit_location_${unit.id}">${locationOptions(unit.location_id)}</select>`)).join("");
+  const fields = !existing || units.length === 0
+    ? field("Location", `<select name="location_id">${locationOptions("")}</select>`)
+    : units.length === 1
+      ? field("Location", `<select name="unit_location_${units[0].id}">${locationOptions(units[0].location_id)}</select>`)
+      : units.map((unit, index) => field(`Unit ${index + 1} location`, `<select name="unit_location_${unit.id}">${locationOptions(unit.location_id)}</select>`)).join("");
+  return `<div class="location-field">${fields}${locationAdder()}</div>`;
 }
 
 function flattenLocations(tree) {
@@ -494,6 +520,14 @@ function flattenLocations(tree) {
     }
   }
   return options;
+}
+
+function fittedCornerLine(item) {
+  const typed = item.attributes ? item.attributes.sheet_type : "";
+  if (!sheetIsFitted(item.category, typed)) return "";
+  const height = item.attributes ? item.attributes.mattress_depth : "";
+  const text = height == null || height === "" ? "not recorded" : `${height} cm`;
+  return `<p>Fitted corner height: ${esc(text)}</p>`;
 }
 
 function seasonValue(existing) {
@@ -521,6 +555,13 @@ function renderExtraFields() {
   const dimensionInputs = dims.map((key) => field(key.replaceAll("_", " "), `<input name="dim_${key}" type="number" step="0.1" value="${esc(existing && existing[key] != null ? existing[key] : (existing && existing.attributes[key] != null ? existing.attributes[key] : ""))}">`));
   const extras = (schema.fields || []).filter((spec) => !duplicatesSeason(spec)).map((spec) => {
     const value = existing && existing.attributes ? existing.attributes[spec.key] || "" : "";
+    if (spec.key === "mattress_depth") {
+      return field(
+        "Fitted corner height (cm)",
+        `<input name="attr_mattress_depth" type="text" inputmode="decimal" placeholder="optional" value="${esc(value)}">`,
+        'data-corner-height',
+      );
+    }
     if (spec.type === "select") {
       return field(spec.label, `<input name="attr_${spec.key}" list="list-${spec.key}" value="${esc(value)}"><datalist id="list-${spec.key}">${(spec.options || []).map((opt) => `<option value="${esc(opt)}">`).join("")}</datalist>`);
     }
@@ -528,6 +569,30 @@ function renderExtraFields() {
     return field(spec.label + (spec.unit ? ` (${spec.unit})` : ""), `<input name="attr_${spec.key}" type="${type}" step="0.1" value="${esc(value)}">`);
   });
   box.innerHTML = dimensionInputs.concat(extras).join("");
+  const form = document.getElementById("item-form");
+  const typeInput = form && form.elements.attr_sheet_type;
+  if (typeInput) {
+    typeInput.addEventListener("input", syncCornerHeight);
+    typeInput.addEventListener("change", syncCornerHeight);
+  }
+  syncCornerHeight();
+}
+
+function sheetIsFitted(category, typed) {
+  const value = String(typed || "").trim().toLowerCase();
+  if (value === "fitted") return true;
+  if (value === "flat" || value === "top") return false;
+  return Boolean(category && category.slug === "fitted-sheet");
+}
+
+function syncCornerHeight() {
+  const form = document.getElementById("item-form");
+  const cache = window.__formCache;
+  const corner = form && form.querySelector("[data-corner-height]");
+  if (!form || !corner || !cache) return;
+  const category = (cache.categories || []).find((item) => String(item.id) === String(form.elements.category_id.value));
+  const typed = form.elements.attr_sheet_type ? form.elements.attr_sheet_type.value : "";
+  corner.hidden = !sheetIsFitted(category, typed);
 }
 
 function collectItem(form, acknowledge) {
@@ -982,21 +1047,29 @@ async function matchView() {
     <div id="match-results"></div>`;
 }
 
+function priorityNote(rank) {
+  if (rank === 0) return `<span class="pill">This room</span>`;
+  if (rank === 1) return `<span class="pill">This home</span>`;
+  if (rank === 2) return `<span class="pill">Other homes</span>`;
+  return "";
+}
+
 function renderMatch(result) {
   const combos = result.combinations || [];
   const missing = result.missing || [];
   const rejected = result.rejected || [];
   return `${result.search_note ? `<p class="banner">${esc(result.search_note)}</p>` : ""}
+    ${result.reserved_note ? `<p class="banner">${esc(result.reserved_note)}</p>` : ""}
     <p class="banner">${esc(result.preference_note || "")}</p>
-    ${missing.map((row) => `<p class="banner">Missing ${esc(row.category)}: ${esc(row.reason)} Required: ${esc(row.required || "")}</p>`).join("")}
+    ${missing.map((row) => `<p class="banner missing">Missing ${esc(row.category)}: ${esc(row.reason)} Required: ${esc(row.required || "")}</p>`).join("")}
     ${combos.map((combo, index) => `<article class="panel combo">
       <h2>Combination ${index + 1}</h2>
       <p><span class="pill ${esc(combo.technical_status)}">Technical ${esc(combo.technical_status)}</span>
       ${combo.visual_score == null ? "" : `<span class="pill">Visual ${combo.visual_score}</span>`}</p>
       <p>${esc(combo.explanation || "")}</p>
       <p class="small">${esc(combo.visual_explanation || "")}</p>
-      ${(combo.missing || []).map((row) => `<p class="small">Missing ${esc(row.category)} — ${esc(row.reason)} (${esc(row.required || "")})</p>`).join("")}
-      <div class="items">${combo.items.map((item) => `<div><a href="#/items/${item.item_id}">${esc(item.name)}</a> · ${esc(item.role)} · ${esc(item.dimensions)} · ${esc((item.locations || []).join(", "))}
+      ${(combo.missing || []).map((row) => `<p class="small missing">Missing ${esc(row.category)} — ${esc(row.reason)} (${esc(row.required || "")})</p>`).join("")}
+      <div class="items">${combo.items.map((item) => `<div><a href="#/items/${item.item_id}">${esc(item.name)}</a> ${item.role === "duvet" ? (item.statuses || []).map((status) => `<span class="pill">${esc(String(status).replaceAll("_", " "))}</span>`).join(" ") : ""} · ${esc(item.role)} · ${esc(item.dimensions)} · ${esc((item.locations || []).join(", "))} ${priorityNote(item.place_rank)}
         <div class="small">${esc(item.technical.explanation || "")} ${(item.technical.warnings || []).map(esc).join(" ")}</div></div>`).join("")}</div>
       ${canEdit() ? `<button class="btn" data-save="${index}">Save this set</button>` : ""}
     </article>`).join("") || "<p>No technically compatible combination was found.</p>"}
@@ -1007,10 +1080,12 @@ function renderMatch(result) {
 async function setsView() {
   const sets = await api("/api/sets");
   return `<div class="top"><h1>Saved sets</h1></div>
+    <p class="muted">Pieces in a saved set stay out of other combinations. A mattress protector or a pillow protector can also be used in another set for the same bed. An available duvet can be used for other beds. A duvet marked in use stays with its bed.</p>
     ${sets.map((set) => `<article class="panel" style="margin-bottom:12px">
       <h2>${esc(set.name)} ${set.needs_attention ? `<span class="pill possible">Needs attention</span>` : ""}</h2>
       <p class="muted">${esc(set.object_name || "No linked object")}</p>
-      ${set.items.map((item) => item.missing ? `<p>Missing item</p>` : `<p><a href="#/items/${item.id}">${esc(item.name)}</a> · ${(item.units[0] ? esc(placeLabel(item.units[0])) : "")}</p>`).join("")}
+      ${set.items.map((item) => item.missing ? `<p>Missing item</p>` : `<p><a href="#/items/${item.id}">${esc(item.name)}</a>${item.set_quantity > 1 ? ` × ${item.set_quantity}` : ""} · ${esc((item.units || []).map(placeLabel).filter((place, index, places) => places.indexOf(place) === index).join(", "))}</p>`).join("")}
+      ${canEdit() ? `<button class="btn secondary" data-remove-set="${set.id}">Remove set</button>` : ""}
     </article>`).join("") || "<p>No saved sets yet. Save one from matching.</p>"}`;
 }
 
@@ -1121,6 +1196,112 @@ function syncInventoryPlace() {
   fillFilterSelect(form.elements.location_id, storageChoices(homes, form.elements.home_id.value, form.elements.room_id.value));
 }
 
+function bindNewLocation() {
+  const opener = document.getElementById("add-location");
+  const panel = document.getElementById("new-location");
+  if (!opener || !panel) return;
+  opener.onclick = () => {
+    panel.hidden = !panel.hidden;
+    if (!panel.hidden) syncNewLocation();
+  };
+  const home = document.getElementById("new-home");
+  const room = document.getElementById("new-room");
+  if (home) home.onchange = syncNewLocation;
+  if (room) room.onchange = syncNewLocation;
+  const save = document.getElementById("save-location");
+  if (save) save.onclick = createItemLocation;
+}
+
+function syncNewLocation() {
+  const tree = (window.__formCache && window.__formCache.tree) || { homes: [] };
+  const home = document.getElementById("new-home");
+  const room = document.getElementById("new-room");
+  const parent = document.getElementById("new-parent");
+  if (!home || !room || !parent) return;
+  const choice = placeChoices(tree, home.value, room.value);
+  fillSelect(home, choice.homes.map((item) => ({ id: item.id, label: item.name })), choice.home && choice.home.id);
+  fillSelect(room, choice.rooms.map((item) => ({ id: item.id, label: item.name })), choice.room && choice.room.id);
+  fillSelect(parent, choice.parents, parent.value, "Directly in the room");
+}
+
+async function createItemLocation() {
+  const error = document.getElementById("location-error");
+  const name = document.getElementById("new-location-name").value.trim();
+  const roomId = document.getElementById("new-room").value;
+  error.hidden = true;
+  if (!name) {
+    error.hidden = false;
+    error.textContent = "Type a name for the location.";
+    return;
+  }
+  if (!roomId) {
+    error.hidden = false;
+    error.textContent = "Choose a room. Add the home and the room in Storage first.";
+    return;
+  }
+  const parent = document.getElementById("new-parent").value;
+  try {
+    const created = await api("/api/storage", {
+      method: "POST",
+      body: {
+        name,
+        room_id: Number(roomId),
+        parent_id: parent ? Number(parent) : null,
+        location_type: document.getElementById("new-type").value || "shelf",
+      },
+    });
+    const tree = await api("/api/locations/tree");
+    window.__formCache.tree = tree;
+    window.__formCache.locations = flattenLocations(tree);
+    const selects = itemLocationSelects();
+    selects.forEach((select) => refreshLocationSelect(select, selects.length === 1 ? created.id : null));
+    document.getElementById("new-location-name").value = "";
+    document.getElementById("new-location").hidden = true;
+    syncNewLocation();
+  } catch (err) {
+    error.hidden = false;
+    error.textContent = messageOf(err);
+  }
+}
+
+function itemLocationSelects() {
+  return [...document.querySelectorAll("#item-form select")].filter((select) => select.name === "location_id" || select.name.startsWith("unit_location_"));
+}
+
+function refreshLocationSelect(select, selectedId) {
+  const previous = select.value;
+  const previousLabel = select.selectedOptions[0] ? select.selectedOptions[0].textContent : "";
+  const chosen = selectedId == null || selectedId === "" ? previous : selectedId;
+  select.innerHTML = locationOptions(chosen);
+  if (previous && ![...select.options].some((option) => option.value === previous)) {
+    const option = document.createElement("option");
+    option.value = previous;
+    option.textContent = previousLabel;
+    select.append(option);
+  }
+  if ([...select.options].some((option) => option.value === String(chosen ?? ""))) select.value = String(chosen ?? "");
+}
+
+function bindPhotoPreview(inputId) {
+  const input = document.getElementById(inputId);
+  const preview = document.getElementById("photo-preview");
+  if (!input || !preview) return;
+  input.onchange = () => {
+    if (preview.dataset.objectUrl) URL.revokeObjectURL(preview.dataset.objectUrl);
+    const file = input.files && input.files[0];
+    if (!file) {
+      preview.hidden = true;
+      preview.removeAttribute("src");
+      delete preview.dataset.objectUrl;
+      return;
+    }
+    const url = URL.createObjectURL(file);
+    preview.dataset.objectUrl = url;
+    preview.hidden = false;
+    preview.src = url;
+  };
+}
+
 function bindPage(parts) {
   const filters = document.getElementById("filters");
   if (filters && parts[0] !== "item-form") {
@@ -1162,6 +1343,9 @@ function bindPage(parts) {
   if (ai) ai.onclick = suggestAi;
   const itemForm = document.getElementById("item-form");
   if (itemForm) itemForm.onsubmit = (event) => saveItem(event, false);
+  bindPhotoPreview("item-photo");
+  bindPhotoPreview("ai-file");
+  bindNewLocation();
   const homePhoto = document.getElementById("home-photo-form");
   if (homePhoto && parts[0] === "objects" && parts[1] === "home" && parts[2]) {
     const showPhotoError = (error) => {
@@ -1249,6 +1433,19 @@ function bindPage(parts) {
       }
     };
   });
+  document.querySelectorAll("[data-unit-status]").forEach((select) => {
+    select.onchange = async () => {
+      try {
+        await api("/api/units/" + select.dataset.unitStatus, { method: "PATCH", body: { status: select.value } });
+        render();
+      } catch (err) {
+        const note = document.createElement("p");
+        note.className = "banner error";
+        note.textContent = messageOf(err);
+        select.before(note);
+      }
+    };
+  });
   document.querySelectorAll("[data-delete-item]").forEach((button) => {
     button.onclick = async () => {
       if (!confirm(`Delete ${button.dataset.itemName}?`)) return;
@@ -1288,6 +1485,20 @@ function bindPage(parts) {
   if (matchForm) matchForm.onsubmit = runMatch;
   const inviteForm = document.getElementById("invite-form");
   if (inviteForm) inviteForm.onsubmit = sendInvite;
+  document.querySelectorAll("[data-remove-set]").forEach((button) => {
+    button.onclick = async () => {
+      if (!confirm("Remove this saved set? Its pieces can be used in other combinations again.")) return;
+      try {
+        await api("/api/sets/" + button.dataset.removeSet, { method: "DELETE" });
+        render();
+      } catch (err) {
+        const note = document.createElement("p");
+        note.className = "banner missing";
+        note.textContent = messageOf(err);
+        button.before(note);
+      }
+    };
+  });
   document.querySelectorAll("[data-remove]").forEach((button) => {
     button.onclick = async () => {
       await api("/api/family/members/" + button.dataset.remove, { method: "DELETE" });
@@ -1360,10 +1571,10 @@ async function saveItem(event, acknowledge) {
       ? await api("/api/items/" + existing.id, { method: "PATCH", body: payload })
       : await api("/api/items", { method: "POST", body: payload });
     if (existing) await saveUnitLocations(form, existing, new Set((saved.units || []).map((unit) => unit.id)));
-    const file = document.getElementById("ai-file");
-    if (file && file.files[0]) {
+    const fileInput = document.getElementById("item-photo") || document.getElementById("ai-file");
+    if (fileInput && fileInput.files[0]) {
       const body = new FormData();
-      body.append("file", file.files[0]);
+      body.append("file", fileInput.files[0]);
       await api(`/api/items/${saved.id}/photos`, { method: "POST", body });
     }
     go("#/items/" + saved.id);
@@ -1546,11 +1757,27 @@ async function runMatch(event) {
       const name = prompt("Name this set", "Saved combination");
       if (!name) return;
       const roles = {};
-      combo.items.forEach((item) => { roles[String(item.item_id)] = item.role; });
-      await api("/api/sets", { method: "POST", body: {
-        name, object_id: lastMatch.object.id, item_ids: [...new Set(combo.items.map((item) => item.item_id))], roles,
-      }});
-      go("#/sets");
+      const quantities = {};
+      combo.items.forEach((item) => {
+        const id = String(item.item_id);
+        roles[id] = item.role;
+        quantities[id] = (quantities[id] || 0) + 1;
+      });
+      try {
+        await api("/api/sets", { method: "POST", body: {
+          name, object_id: lastMatch.object.id, item_ids: Object.keys(quantities).map(Number), roles, quantities,
+        }});
+        go("#/sets");
+      } catch (err) {
+        let banner = button.parentElement.querySelector("[data-save-error]");
+        if (!banner) {
+          banner = document.createElement("p");
+          banner.className = "banner missing";
+          banner.dataset.saveError = "1";
+          button.before(banner);
+        }
+        banner.textContent = messageOf(err);
+      }
     };
   });
 }
