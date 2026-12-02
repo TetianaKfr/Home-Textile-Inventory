@@ -9,7 +9,7 @@
 
 Source: `Home Textile Inventory SRS.pdf`
 
-The rules below follow the current application. Search and filters live on the inventory. Each physical unit keeps its own place. A room or storage location that still holds items cannot be deleted. A negative measurement is never treated as a size. Each home can have one photograph. A bed can record up to four pillow sizes. Beds, tables, and windows are listed by home, then by room, then by name. An editor can change a quantity from 1 to 200 and can archive an item from the list. Filters choose a category group, then a subcategory, and can continue from house to room to storage. Matching can be limited to one home, and a bed’s pillowcases must be an exact fit for the pillow sizes stored on that bed. Bed sheets and fitted sheets share the types flat, fitted, and top. Throws are a bedding category. Season is entered once.
+The rules below follow the current application. Search and filters live on the inventory. Each physical unit keeps its own place. A room or storage location that still holds items cannot be deleted. A negative measurement is never treated as a size. Each home can have one photograph. A bed can record up to four pillow sizes. Beds, tables, and windows are listed by home, then by room, then by name. An editor can change a quantity from 1 to 200 and can archive an item from the list. Filters choose a category group, then a subcategory, and can continue from house to room to storage. Matching can be limited to one home, and a bed’s pillowcases must be an exact fit for the pillow sizes stored on that bed. Matches in the object’s room come first, then the rest of the home, then other homes. A saved set keeps the units it uses. Sheets and duvet covers that fit nothing are listed under Hem or resew. Bed sheets and fitted sheets share the types flat, fitted, and top. Throws are a bedding category. Season is entered once.
 
 ## 1. Project Overview
 
@@ -104,8 +104,9 @@ The main navigation contains the following sections:
 5. Storage Locations
 6. Beds, tables, and windows
 7. Saved Sets
-8. Family
-9. Settings
+8. Hem or resew
+9. Family
+10. Settings
 
 Search is not a separate screen. An address that still points at search opens the inventory and keeps the same filters.
 
@@ -224,8 +225,6 @@ Not every field must be mandatory.
 
 The available fields must depend on the selected category.
 
-Season is one field on the item form. A category field whose key is season or seasonality, or whose label is Season, is not shown again. If the item has no season but a stored season attribute, that value fills the Season field. When the category defines a season attribute, the Season value is also saved there.
-
 ### 5.2. Dimensions
 
 Dimensions must be stored in centimeters.
@@ -314,7 +313,7 @@ Required or optional fields:
 
 - Width.
 - Length.
-- Sheet type: flat, fitted, or top. Bed sheets and fitted sheets offer the same three types.
+- Sheet type: flat or fitted.
 - Fitted sheet elastic configuration.
 - Mattress depth compatibility.
 - Color.
@@ -380,8 +379,6 @@ Fields:
 - Weight, if known.
 - Color.
 - Brand.
-
-Season is the single Season field described in section 5.1. It is also stored on the duvet’s season attribute.
 
 Seasonal options:
 
@@ -471,9 +468,7 @@ Shapes:
 - Oval.
 - Custom.
 
-### 6.10. Blankets, Throws, and Bedspreads
-
-Throws use the same measurements as blankets: width, length, thickness, and filling when it applies.
+### 6.10. Blankets and Bedspreads
 
 Fields:
 
@@ -799,11 +794,7 @@ Search and the combined filters are part of the inventory catalogue. There is no
 
 ### 11.1. Search Criteria
 
-The inventory filters are free text, size, house, room, storage, category group, subcategory, color, material, pattern, status, and seasonality. Results can be sorted by name, category, width, date added, or location.
-
-House, room, and storage narrow one another. Choosing a house limits the rooms to that house. Choosing a room limits storage to that room, including nested shelves, drawers, and boxes. With no house selected, each room is labeled home / room. With no room selected, each storage place keeps the home and room in its label. Changing the house or the room refreshes the next lists and clears a choice that no longer belongs there. The lists are ordered by label, ignoring letter case and comparing numbers as numbers.
-
-An item matches a room when one of its units is stored in that room. An item matches a storage place when one of its units is in that place or in a nested place under it.
+The inventory filters are free text, size, house, category group, subcategory, color, material, pattern, status, and seasonality. Results can be sorted by name, category, width, date added, or location.
 
 Category is the group, such as bedding or bathroom textiles. Subcategory is the specific category inside that group. Choosing a group limits the subcategory list to that group. Leaving the group empty searches every category. Leaving the subcategory empty searches every subcategory in the chosen group.
 
@@ -934,7 +925,11 @@ The application should search for:
 - A compatible duvet cover for the duvet.
 - One exact pillowcase for each pillow size stored on the bed.
 
-The user can run this search across all homes or limit it to one home. Only physical units stored in the chosen home are used. A unit of the same item stored in another home is ignored, and an item with no unit in that home is left out. The result states which home the textiles were taken from. An unknown home is rejected.
+The user can run this search across all homes or limit it to one home. Only physical units stored in the chosen home are used. A unit of the same item stored in another home is ignored, and an item with no unit in that home is left out. An unknown home is rejected.
+
+When the bed, table, or window has a room, textiles in that room come first, then textiles elsewhere in its home, then textiles in other homes. A unit with no location counts as farther away. The result says which of those groups comes first. Each suggested piece is marked This room, This home, or Other homes. Among exact pillowcases, the one in the bed’s room is chosen before one farther away.
+
+If the search is limited to one home, the farther results stay inside that home. The result names that home.
 
 A mattress has no pillow sizes, so it does not ask for pillowcases.
 
@@ -984,6 +979,8 @@ For flat sheets, the system should consider:
 - Desired head and foot overhang.
 
 The system should calculate recommended sheet dimensions based on the selected mattress and user preferences.
+
+A sheet whose type is fitted is compared as a fitted sheet. A sheet whose type is flat or top is compared as a flat sheet, using the overhang. When the type is empty, a fitted-sheet category is treated as fitted and any other sheet is treated as flat.
 
 ### 12.6. Pillow and Pillowcase Compatibility
 
@@ -1037,6 +1034,8 @@ If the user has not specified an overhang, the application may suggest a default
 
 The shape labels carré and carre mean square when a table is compared with a tablecloth.
 
+A tablecloth result is technical. Visual comparison is left until a second textile is part of the combination.
+
 ### 12.8. Window and Curtain Compatibility
 
 Curtain matching must consider more than window dimensions.
@@ -1074,6 +1073,8 @@ The application must check whether the available curtains have a suitable:
 - Attachment type.
 
 The application must not calculate curtain compatibility using only the window width when the curtain rail width is available.
+
+Curtain results are technical. Colors are compared on the item itself before a set is saved.
 
 ### 12.9. Matching Results and Explanations
 
@@ -1118,6 +1119,18 @@ Compatibility treats a negative measurement as missing. If a table has no usable
 
 A bed, mattress, table, or window may name a room only together with a home, and that room must belong to the selected home.
 
+### 12.12. Pieces to hem or resew
+
+A separate screen lists sheets and duvet covers whose size fits nothing already recorded.
+
+A bed sheet or fitted sheet is listed when it has a width and a length and that size is incompatible with every bed and mattress that also has a width and a length. A fitted type uses the fitted-sheet rule. A flat or top type uses the flat-sheet rule. Any result other than incompatible counts as a fit, so the sheet is not listed.
+
+A duvet cover is listed when it has a width and a length and that size is incompatible with every duvet that also has a width and a length.
+
+A sheet or cover with a missing side is not listed. An archived bed or mattress is ignored, as is a table or a window. When no bed or mattress has a size, sheets are not checked. When no duvet has a size, covers are not checked.
+
+The reason names the mattresses or duvets that were checked, up to four, and says how many more were checked. It tells the user to hem or resew the piece. When every checked piece fits at least one target, the screen says so.
+
 ## 13. Saved Sets and Combinations
 
 Users must be able to save suggested or manually created combinations.
@@ -1148,6 +1161,12 @@ A saved set should reference actual inventory items or physical units, rather th
 If an item is moved to another location, the saved set should still reference the same item and show its current location.
 
 If an item becomes unavailable or is deleted, the application should indicate that the saved set needs attention.
+
+Saving a set reserves the physical units it uses. The closest free units are reserved first: the object’s room, then the rest of its home, then farther away. A later match leaves those units out. If the saved link did not name a unit, the whole item is reserved. The match says when pieces already saved in a set were left out.
+
+A mattress protector or a pillow protector saved for a bed stays free for another set on that same bed. An available duvet is not reserved and can be suggested for another bed. A duvet marked in use stays with the bed it is tied to. A duvet already saved on the bed being matched can still appear in a combination for that bed.
+
+The application refuses to save a set when the item is already saved in another set, when it has no available pieces, or when fewer free pieces remain than the quantity asked for. The saved set shows the reserved units, their places, and how many were saved.
 
 ## 14. Adding and Editing Items
 
@@ -1457,7 +1476,7 @@ An item detail screen should display all available information, including:
 The matching interface should allow the user to:
 
 1. Select a bed, mattress, pillow, table, or window.
-2. Choose all homes or one home. The result states where the textiles were taken from.
+2. Choose all homes or one home. Textiles in the object’s room come first. Each piece is marked This room, This home, or Other homes. Pieces already saved in a set are left out, and the result says so.
 3. View compatible inventory items.
 4. Compare suggested combinations.
 5. Review technical compatibility.
@@ -1529,9 +1548,6 @@ The initial application should not be considered complete until the following re
 
 - Users can create, edit, and view inventory items.
 - Each category displays the appropriate fields.
-- Bed sheets and fitted sheets can be flat, fitted, or top.
-- Throws can be recorded with the same measurements as blankets.
-- Season is entered once, even when the category also has a season attribute.
 - Users can attach multiple photographs.
 - Dimensions are stored consistently in centimeters.
 - Items can be assigned to specific homes and storage locations.
@@ -1551,7 +1567,6 @@ The initial application should not be considered complete until the following re
 ### 22.3. Search
 
 - Users can search by category group, subcategory, dimensions, color, material, status, and location from the inventory.
-- House, room, and storage filters narrow one another. A storage filter includes items in nested places.
 - Multiple filters can be applied together, including house and a size such as 220 × 200.
 - A size matches either orientation, within 1 cm on each side.
 - An unreadable size is rejected and is not applied.
@@ -1571,6 +1586,9 @@ The initial application should not be considered complete until the following re
 - The system can match duvets with duvet covers.
 - The system can match a bed’s pillow sizes with exact pillowcases and optional pillow protectors, one usable unit per pillow.
 - Matching can be limited to the textiles stored in one home.
+- Textiles in the object’s room are offered before textiles elsewhere in the home, and those before textiles in other homes.
+- A saved set reserves the units it uses. A protector can be reused on the same bed, and an available duvet can be used on another bed.
+- Sheets and duvet covers that fit no recorded mattress or duvet are listed under Hem or resew.
 - The system can match tables with tablecloths using shape and overhang.
 - The system can match windows with curtains using curtain rail width, curtain length, fullness ratio, and attachment type.
 - Technical compatibility is displayed separately from visual compatibility.

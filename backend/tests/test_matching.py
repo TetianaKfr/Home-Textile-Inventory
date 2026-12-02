@@ -12,6 +12,7 @@ from app.services.matching import (
     _sheet_fit,
     _usable_units,
     duvet_is_reserved,
+    items_to_alter,
     reservation_applies,
     units_free_for_set,
     without_in_use_duvets,
@@ -307,6 +308,73 @@ def test_a_saved_set_takes_the_closest_free_units_first():
     taken = units_free_for_set(item, {2}, set(), lambda unit: 0 if unit.location_id == 1 else 2)
     assert [unit.id for unit in taken] == [1]
     assert units_free_for_set(item, set(), {1}, lambda unit: 0) == []
+
+
+def _textile(item_id, slug, width, length, name):
+    attributes = {"sheet_type": "fitted"} if slug == "fitted-sheet" else {}
+    if slug == "bed-sheet":
+        attributes = {"sheet_type": "flat"}
+    return SimpleNamespace(
+        id=item_id,
+        name=name,
+        width=width,
+        length=length,
+        height=None,
+        diameter=None,
+        attributes=attributes,
+        category=SimpleNamespace(slug=slug, name=slug),
+    )
+
+
+def _mattress(name, width, length, kind="mattress", archived=False):
+    return SimpleNamespace(kind=kind, name=name, width=width, length=length, depth=20, archived=archived)
+
+
+def test_sheet_that_fits_no_mattress_is_listed_for_alteration():
+    small = _textile(1, "fitted-sheet", 90, 190, "Small grey fitted sheet")
+    right = _textile(2, "fitted-sheet", 140, 190, "White fitted sheet")
+    flat = _textile(3, "bed-sheet", 200, 260, "Ivory flat sheet")
+    result = items_to_alter([small, right, flat], [_mattress("Main bed", 140, 190)], {})
+    assert [row["item"].id for row in result["sheets"]] == [1]
+    assert "Main bed" in result["sheets"][0]["reason"]
+    assert result["mattress_count"] == 1
+    assert result["covers"] == []
+
+
+def test_duvet_cover_that_fits_no_duvet_is_listed_for_alteration():
+    duvet = _textile(1, "duvet", 220, 200, "Winter duvet")
+    exact = _textile(2, "duvet-cover", 220, 200, "Blue floral duvet cover")
+    off = _textile(3, "duvet-cover", 160, 200, "Small cover")
+    result = items_to_alter([duvet, exact, off], [], {})
+    assert [row["item"].id for row in result["covers"]] == [3]
+    assert "Winter duvet" in result["covers"][0]["reason"]
+    assert result["duvet_count"] == 1
+    assert result["sheets"] == []
+
+
+def test_a_piece_that_fits_one_target_stays_off_the_list():
+    sheet = _textile(1, "fitted-sheet", 90, 190, "Single sheet")
+    cover = _textile(2, "duvet-cover", 160, 200, "Small cover")
+    duvet = _textile(3, "duvet", 160, 200, "Single duvet")
+    result = items_to_alter(
+        [sheet, cover, duvet],
+        [_mattress("Single", 90, 190), _mattress("Double", 140, 190, kind="bed")],
+        {},
+    )
+    assert result["sheets"] == []
+    assert result["covers"] == []
+    assert result["mattress_count"] == 2
+
+
+def test_missing_sizes_and_other_objects_are_not_treated_as_mismatches():
+    unknown = _textile(1, "fitted-sheet", None, 190, "Unknown sheet")
+    table = SimpleNamespace(kind="table", name="Dining table", width=90, length=160, depth=None, archived=False)
+    archived = _mattress("Old mattress", 90, 190, archived=True)
+    result = items_to_alter([unknown], [table, archived], {})
+    assert result["sheets"] == []
+    assert result["covers"] == []
+    assert result["mattress_count"] == 0
+    assert result["duvet_count"] == 0
 
 
 def test_pillowcase_in_the_bed_room_is_chosen_before_one_elsewhere():

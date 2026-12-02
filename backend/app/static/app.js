@@ -109,6 +109,7 @@ function shell(content) {
     ["#/locations", "Storage"],
     ["#/objects", "Beds, tables, windows"],
     ["#/sets", "Saved sets"],
+    ["#/alter", "Hem or resew"],
     ["#/family", "Family"],
     ["#/settings", "Settings"],
   ];
@@ -158,6 +159,7 @@ async function render() {
       return;
     }
     if (parts[0] === "dashboard") appEl.innerHTML = shell(await dashboardView());
+    else if (parts[0] === "alter") appEl.innerHTML = shell(await alterView());
     else if (parts[0] === "inventory") appEl.innerHTML = shell(await inventoryView());
     else if (parts[0] === "items" && parts[1] === "new") appEl.innerHTML = shell(await itemFormView(null));
     else if (parts[0] === "items" && parts[2] === "edit") appEl.innerHTML = shell(await itemFormView(parts[1]));
@@ -254,6 +256,31 @@ async function dashboardView() {
     ${cards(data.recent_items)}`;
 }
 
+async function alterView() {
+  const data = await api("/api/dashboard");
+  return `<div class="top"><h1>Hem or resew</h1></div>${alterSection(data.alterations, false)}`;
+}
+
+function alterSection(alterations, heading = true) {
+  const data = alterations || { sheets: [], covers: [], mattress_count: 0, duvet_count: 0 };
+  const sheets = data.sheets || [];
+  const covers = data.covers || [];
+  const sheetNote = data.mattress_count
+    ? `<p class="muted">Every sheet fits at least one mattress.</p>`
+    : `<p class="muted">No bed or mattress has a size yet, so sheets are not checked.</p>`;
+  const coverNote = data.duvet_count
+    ? `<p class="muted">Every duvet cover fits at least one duvet.</p>`
+    : `<p class="muted">No duvet has a size yet, so duvet covers are not checked.</p>`;
+  return `<section class="panel" style="margin-bottom:14px">
+    ${heading ? `<h2>Hem or resew</h2>` : ""}
+    <p class="muted">A sheet is listed when its size fits no mattress. A duvet cover is listed when its size fits no duvet.</p>
+    <h3>Sheets</h3>
+    ${sheets.length ? cards(sheets) : sheetNote}
+    <h3>Duvet covers</h3>
+    ${covers.length ? cards(covers) : coverNote}
+  </section>`;
+}
+
 function placeLabel(unit) {
   if (!unit || unit.location_id == null) return unit && unit.location_path ? unit.location_path : "No location";
   if (unit.home_name || unit.room_name || unit.location_name) {
@@ -286,6 +313,7 @@ function cards(items) {
           <strong>${esc(item.name)}</strong>
           <div class="small muted">${esc(item.category ? item.category.name : "")}</div>
           <div class="small">${esc(item.dimensions_label)} · ${esc(item.primary_color || "color unknown")}</div>
+          ${item.alter_reason ? `<div class="small">${esc(item.alter_reason)}</div>` : ""}
           <div class="small">Quantity ${Number(item.quantity) || 0}</div>
           <div class="row"><span class="pill ${esc(status)}">${esc((status || "no status").replaceAll("_", " "))}</span><span class="small">${esc(place)}</span></div>
         </div>

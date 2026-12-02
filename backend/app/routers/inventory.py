@@ -9,15 +9,16 @@ from pydantic import BaseModel, Field
 from sqlalchemy import or_, select
 from sqlalchemy.orm import selectinload
 
-from app.catalog import STATUSES
+from app.catalog import DEFAULT_PREFERENCES, STATUSES
 from app.database import get_db
 from app.deps import Context, bearer, get_context, require_role
-from app.models import Category, CompatibilityRule, FamilyGroup, Item, ItemUnit, Membership, Photo, User
+from app.models import Category, CompatibilityRule, FamilyGroup, HouseholdObject, Item, ItemUnit, Membership, Photo, User
 from app.security import decode_token
 from app.serialize import category_dict, item_dict
 from app.services.activity import add_audit, add_history, notify_family
 from app.services.dimensions import parse_dimension_pair, size_label
 from app.services.images import absolute_path, save_photo
+from app.services.matching import items_to_alter
 from app.services.places import location_catalog
 from app.services.vision import suggest_from_bytes
 
@@ -797,6 +798,25 @@ def dashboard(ctx: Context = Depends(get_context)):
                 continue
             by_status[unit.status] = by_status.get(unit.status, 0) + 1
     recent_items = sorted(items, key=lambda item: item.created_at or datetime.min.replace(tzinfo=timezone.utc), reverse=True)[:6]
+    objects = list(
+        ctx.db.scalars(
+            select(HouseholdObject).where(
+                HouseholdObject.family_id == ctx.family.id,
+                HouseholdObject.archived.is_(False),
+            )
+        )
+    )
+    preferences = {**DEFAULT_PREFERENCES, **(ctx.family.preferences or {})}
+    found = items_to_alter(items, objects, preferences)
+
+    def pack(rows):
+        packed = []
+        for row in rows:
+            payload = item_dict(row["item"], path)
+            payload["alter_reason"] = row["reason"]
+            packed.append(payload)
+        return packed
+
     history = ctx.db.scalars(
         select(ItemHistory).where(ItemHistory.family_id == ctx.family.id).order_by(ItemHistory.created_at.desc()).limit(8)
     ).all()
@@ -805,6 +825,12 @@ def dashboard(ctx: Context = Depends(get_context)):
         "unit_count": sum(by_status.values()),
         "by_category": [{"name": name, "count": count} for name, count in sorted(by_category.items())],
         "by_status": by_status,
+        "alterations": {
+            "sheets": pack(found["sheets"]),
+            "covers": pack(found["covers"]),
+            "mattress_count": found["mattress_count"],
+            "duvet_count": found["duvet_count"],
+        },
         "recent_items": [item_dict(item, path) for item in recent_items],
         "recent_activity": [
             {"action": row.action, "item_id": row.item_id, "created_at": row.created_at.isoformat() if row.created_at else None}

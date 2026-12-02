@@ -350,6 +350,97 @@ def _sheet_fit(item: Item) -> str:
     return "flat"
 
 
+def _has_size(width, length) -> bool:
+    return usable_measure(width) is not None and usable_measure(length) is not None
+
+
+def _target_label(name: str, width, length) -> str:
+    return f"{name} ({size_label(width, length)})"
+
+
+def _alter_reason(kind: str, targets: list[dict]) -> str:
+    noun = "mattress" if kind == "sheet" else "duvet"
+    shown = targets[:4]
+    listed = ", ".join(_target_label(row["name"], row["width"], row["length"]) for row in shown)
+    extra = len(targets) - len(shown)
+    if extra:
+        listed += f", and {extra} more"
+    if len(targets) == 1:
+        return f"Does not fit the only {noun} by size: {listed}. Hem or resew it."
+    return f"Does not fit any {noun} by size: {listed}. Hem or resew it."
+
+
+def items_to_alter(items: list, objects: list, preferences: dict | None) -> dict:
+    """Sheets that fit no mattress, and duvet covers that fit no duvet."""
+    prefs = dict(preferences or {})
+    mattresses = []
+    for obj in objects:
+        if getattr(obj, "archived", False) or obj.kind not in {"bed", "mattress"}:
+            continue
+        if not _has_size(obj.width, obj.length):
+            continue
+        mattresses.append(
+            {
+                "name": obj.name,
+                "width": usable_measure(obj.width),
+                "length": usable_measure(obj.length),
+                "depth": usable_measure(obj.depth),
+            }
+        )
+    duvets = []
+    for item in items:
+        slug = item.category.slug if getattr(item, "category", None) else ""
+        if slug != "duvet" or not _has_size(item.width, item.length):
+            continue
+        duvets.append(
+            {
+                "name": item.name,
+                "width": usable_measure(item.width),
+                "length": usable_measure(item.length),
+            }
+        )
+
+    sheets = []
+    covers = []
+    for item in items:
+        slug = item.category.slug if getattr(item, "category", None) else ""
+        if not _has_size(item.width, item.length):
+            continue
+        if slug in {"fitted-sheet", "bed-sheet"} and mattresses and not _sheet_fits_any(item, mattresses, prefs):
+            sheets.append({"item": item, "reason": _alter_reason("sheet", mattresses)})
+        elif slug == "duvet-cover" and duvets and not _cover_fits_any(item, duvets, prefs):
+            covers.append({"item": item, "reason": _alter_reason("cover", duvets)})
+    return {
+        "sheets": sheets,
+        "covers": covers,
+        "mattress_count": len(mattresses),
+        "duvet_count": len(duvets),
+    }
+
+
+def _sheet_fits_any(item, mattresses: list[dict], prefs: dict) -> bool:
+    attrs = _attrs(item)
+    fitted = _sheet_fit(item) == "fitted"
+    for mattress in mattresses:
+        target = {"width": mattress["width"], "length": mattress["length"], "depth": mattress["depth"]}
+        if fitted:
+            verdict = match_fitted_sheet(target, attrs, prefs)
+        else:
+            verdict = match_flat_sheet(target, attrs, prefs, True)
+        if verdict.status != "incompatible":
+            return True
+    return False
+
+
+def _cover_fits_any(item, duvets: list[dict], prefs: dict) -> bool:
+    attrs = _attrs(item)
+    for duvet in duvets:
+        verdict = match_duvet_cover(duvet, attrs, prefs)
+        if verdict.status != "incompatible":
+            return True
+    return False
+
+
 def build_match(db: Session, family_id: int, obj: HouseholdObject, overrides: dict | None, preferences: dict, home_id: int | None = None) -> dict:
     homes, rooms, locations, path = location_catalog(db, family_id)
     location_ids, home_label = _home_scope(homes, rooms, locations, home_id)
