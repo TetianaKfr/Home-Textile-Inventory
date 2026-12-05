@@ -136,6 +136,10 @@ textarea { min-height: 80px; }
 .location-field { display: grid; gap: 8px; }
 .location-field > .btn { justify-self: start; width: auto; }
 .location-picker { display: grid; gap: 8px; }
+.place-create { display: grid; gap: 6px; }
+.place-create .new-row { display: flex; gap: 6px; align-items: center; }
+.place-create .new-row input { flex: 1; }
+.place-create .new-row .btn { width: auto; flex: none; }
 .location-steps {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));

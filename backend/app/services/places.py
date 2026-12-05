@@ -57,8 +57,32 @@ def location_catalog(db: Session, family_id: int):
             "location_name": chain[-1].name,
         }
 
+    def room_facts(room_id: int | None) -> dict:
+        empty = {
+            "location_path": "No location",
+            "home_name": "",
+            "room_name": "",
+            "inside": "",
+            "location_type": "",
+            "location_name": "",
+        }
+        room = room_by.get(room_id) if room_id else None
+        if room is None:
+            return empty
+        home = home_by.get(room.home_id)
+        names = [part.name for part in (home, room) if part is not None]
+        return {
+            "location_path": " / ".join(names) if names else "No location",
+            "home_name": home.name if home else "",
+            "room_name": room.name,
+            "inside": "",
+            "location_type": "",
+            "location_name": "",
+        }
+
     def path(location_id: int | None) -> str:
         return facts(location_id)["location_path"]
 
     path.facts = facts
+    path.room_facts = room_facts
     return homes, rooms, locations, path

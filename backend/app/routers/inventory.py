@@ -12,7 +12,7 @@ from sqlalchemy.orm import selectinload
 from app.catalog import DEFAULT_PREFERENCES, STATUSES
 from app.database import get_db
 from app.deps import Context, bearer, get_context, require_role
-from app.models import Category, CompatibilityRule, FamilyGroup, HouseholdObject, Item, ItemUnit, Membership, Photo, User
+from app.models import Category, CompatibilityRule, FamilyGroup, HouseholdObject, Item, ItemUnit, Membership, Photo, Room, User
 from app.security import decode_token
 from app.serialize import category_dict, item_dict
 from app.services.activity import add_audit, add_history, notify_family
@@ -58,6 +58,7 @@ class ItemIn(BaseModel):
     field_sources: dict = {}
     dimension_text: str | None = None
     location_id: int | None = None
+    room_id: int | None = None
     unit_status: str = "available"
     quantity: int = Field(default=1, ge=1, le=200)
     acknowledge_duplicates: bool = False
@@ -85,6 +86,7 @@ class ItemUpdate(BaseModel):
     dimension_text: str | None = None
     quantity: int | None = Field(default=None, ge=1, le=200)
     added_unit_location_id: int | None = None
+    added_unit_room_id: int | None = None
 
 
 class UnitIn(BaseModel):
@@ -96,6 +98,7 @@ class UnitIn(BaseModel):
 
 class UnitUpdate(BaseModel):
     location_id: int | None = None
+    room_id: int | None = None
     status: str | None = None
     notes: str | None = None
     clear_location: bool = False
@@ -133,7 +136,15 @@ def _path(ctx: Context):
     return path
 
 
-def _set_quantity(ctx: Context, item: Item, quantity: int, location_id: int | None, use_sent_location: bool) -> tuple[int, int] | None:
+def _set_quantity(
+    ctx: Context,
+    item: Item,
+    quantity: int,
+    location_id: int | None,
+    use_sent_location: bool,
+    room_id: int | None = None,
+    use_sent_room: bool = False,
+) -> tuple[int, int] | None:
     active = sorted((unit for unit in item.units if not unit.archived), key=lambda unit: unit.id)
     current = len(active)
     if quantity == current:
@@ -141,10 +152,12 @@ def _set_quantity(ctx: Context, item: Item, quantity: int, location_id: int | No
     if quantity > current:
         template = active[0] if active else None
         place = location_id if use_sent_location else (template.location_id if template else None)
+        room = None if place else (room_id if use_sent_room else (template.room_id if template else None))
         status = template.status if template and template.status in STATUSES else "available"
         _check_location(ctx, place)
+        _check_room(ctx, room)
         for _ in range(quantity - current):
-            unit = ItemUnit(item_id=item.id, location_id=place, status=status)
+            unit = ItemUnit(item_id=item.id, location_id=place, room_id=room, status=status)
             ctx.db.add(unit)
             item.units.append(unit)
     else:
@@ -159,6 +172,23 @@ def _check_location(ctx: Context, location_id: int | None) -> None:
     _, _, locations, _ = location_catalog(ctx.db, ctx.family.id)
     if not any(location.id == location_id for location in locations):
         raise HTTPException(status_code=422, detail="Storage location is not in this family group")
+
+
+def _check_room(ctx: Context, room_id: int | None) -> None:
+    if room_id is None:
+        return
+    room = ctx.db.get(Room, room_id)
+    if room is None or room.archived or room.home is None or room.home.family_id != ctx.family.id or room.home.archived:
+        raise HTTPException(status_code=422, detail="Room is not in this family group")
+
+
+def _unit_place_text(unit, path) -> str:
+    if unit.location_id:
+        return path(unit.location_id)
+    room_facts = getattr(path, "room_facts", None)
+    if unit.room_id and room_facts:
+        return room_facts(unit.room_id)["location_path"]
+    return ""
 
 
 def _apply_dimensions(payload) -> tuple[float | None, float | None]:
@@ -375,7 +405,7 @@ def list_items(
                     item.category.name if item.category else "",
                     item.category.slug if item.category else "",
                     " ".join(unit.status.replace("_", " ") for unit in units),
-                    " ".join(path(unit.location_id) for unit in units),
+                    " ".join(_unit_place_text(unit, path) for unit in units),
                 ]
             ).lower()
             if not all(token in haystack for token in tokens):
@@ -415,13 +445,14 @@ def _descendants(location_id: int, locations) -> set[int]:
 
 
 def _unit_in_place(unit, home_id, room_id, loc_by, room_by) -> bool:
-    location = loc_by.get(unit.location_id)
-    if location is None:
+    location = loc_by.get(unit.location_id) if unit.location_id else None
+    unit_room_id = location.room_id if location is not None else unit.room_id
+    if unit_room_id is None:
         return False
-    if room_id is not None and location.room_id != room_id:
+    if room_id is not None and unit_room_id != room_id:
         return False
     if home_id is not None:
-        room = room_by.get(location.room_id)
+        room = room_by.get(unit_room_id)
         if room is None or room.home_id != home_id:
             return False
     return True
@@ -436,7 +467,7 @@ def _sort_key(item: Item, sort: str, path):
     if sort == "created":
         return (item.created_at is None, -(item.created_at.timestamp() if item.created_at else 0))
     if sort == "location":
-        return (path(units[0].location_id) if units else "", item.name.lower())
+        return (_unit_place_text(units[0], path) if units else "", item.name.lower())
     return (item.name.lower(),)
 
 
@@ -447,6 +478,7 @@ def create_item(payload: ItemIn, ctx: Context = Depends(require_role("editor")))
     category = _category_or_404(ctx, payload.category_id)
     width, length = _apply_dimensions(payload)
     _check_location(ctx, payload.location_id)
+    _check_room(ctx, None if payload.location_id else payload.room_id)
     dupes = _duplicates(ctx, category.id, payload.name, width, length, payload.primary_color)
     if dupes and not payload.acknowledge_duplicates:
         path = _path(ctx)
@@ -484,7 +516,12 @@ def create_item(payload: ItemIn, ctx: Context = Depends(require_role("editor")))
     ctx.db.add(item)
     ctx.db.flush()
     for _ in range(payload.quantity):
-        ctx.db.add(ItemUnit(item_id=item.id, location_id=payload.location_id, status=payload.unit_status))
+        ctx.db.add(ItemUnit(
+            item_id=item.id,
+            location_id=payload.location_id,
+            room_id=None if payload.location_id else payload.room_id,
+            status=payload.unit_status,
+        ))
     add_history(ctx.db, ctx.family.id, ctx.user.id, "created", item.id, new={"name": item.name, "quantity": payload.quantity})
     notify_family(ctx.db, ctx.family.id, ctx.user.id, f"{ctx.user.full_name} added {item.name}.")
     ctx.db.commit()
@@ -512,6 +549,8 @@ def update_item(item_id: int, payload: ItemUpdate, ctx: Context = Depends(requir
     quantity = data.pop("quantity", None)
     place_for_new_units = data.pop("added_unit_location_id", None)
     place_was_sent = "added_unit_location_id" in payload.model_fields_set
+    room_for_new_units = data.pop("added_unit_room_id", None)
+    room_was_sent = "added_unit_room_id" in payload.model_fields_set
     dimension_text = data.pop("dimension_text", None)
     if "category_id" in data and data["category_id"] is not None:
         _category_or_404(ctx, data["category_id"])
@@ -537,6 +576,8 @@ def update_item(item_id: int, payload: ItemUpdate, ctx: Context = Depends(requir
             quantity,
             place_for_new_units if place_was_sent else None,
             place_was_sent,
+            None if place_for_new_units else room_for_new_units,
+            room_was_sent and not place_for_new_units,
         )
     item.version += 1
     item.updated_at = datetime.now(timezone.utc)
@@ -639,9 +680,14 @@ def update_unit(unit_id: int, payload: UnitUpdate, ctx: Context = Depends(requir
     clear_location = data.pop("clear_location", False)
     if "location_id" in data:
         _check_location(ctx, data["location_id"])
-    previous = {"status": unit.status, "location_id": unit.location_id, "notes": unit.notes}
+    if data.get("location_id"):
+        data["room_id"] = None
+    elif "room_id" in data:
+        _check_room(ctx, data["room_id"])
+    previous = {"status": unit.status, "location_id": unit.location_id, "room_id": unit.room_id, "notes": unit.notes}
     if clear_location:
         unit.location_id = None
+        unit.room_id = None
     for key, value in data.items():
         setattr(unit, key, value)
     item.version += 1
@@ -872,7 +918,7 @@ def export_csv(ctx: Context = Depends(get_context)):
                     item.material,
                     item.brand,
                     unit.status if unit else "",
-                    path(unit.location_id) if unit else "",
+                    _unit_place_text(unit, path) if unit else "",
                     item.notes,
                 ]
             )

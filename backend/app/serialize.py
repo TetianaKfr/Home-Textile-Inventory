@@ -22,13 +22,19 @@ def item_dict(item, path) -> dict:
     for unit in item.units:
         if unit.archived:
             continue
-        details = path.facts(unit.location_id) if getattr(path, "facts", None) else {"location_path": path(unit.location_id)}
+        if unit.location_id and getattr(path, "facts", None):
+            details = path.facts(unit.location_id)
+        elif getattr(unit, "room_id", None) and getattr(path, "room_facts", None):
+            details = path.room_facts(unit.room_id)
+        else:
+            details = {"location_path": path(unit.location_id) if unit.location_id else "No location"}
         units.append(
             {
                 "id": unit.id,
                 "status": unit.status,
                 "notes": unit.notes,
                 "location_id": unit.location_id,
+                "room_id": getattr(unit, "room_id", None),
                 **details,
             }
         )

@@ -30,9 +30,18 @@ async def lifespan(app: FastAPI):
         raise RuntimeError("Database did not become ready") from last_error
     Base.metadata.create_all(bind=engine)
     _ensure_home_photo_columns()
+    _ensure_unit_room_column()
     with SessionLocal() as db:
         seed(db)
     yield
+
+
+def _ensure_unit_room_column() -> None:
+    columns = {column["name"] for column in inspect(engine).get_columns("item_units")}
+    if "room_id" in columns:
+        return
+    with engine.begin() as connection:
+        connection.execute(text("ALTER TABLE item_units ADD COLUMN room_id INTEGER REFERENCES rooms(id)"))
 
 
 def _ensure_home_photo_columns() -> None:
